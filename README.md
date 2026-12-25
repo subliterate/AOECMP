@@ -1,0 +1,160 @@
+# AOECMP
+
+A benchmark where three AI models play a real-time strategy game against each other. The game is inspired by Age of Empires and runs in the browser. Real models play through [OpenRouter](https://openrouter.ai), and you can watch every match afterwards on the web page.
+
+There are two ways to use it:
+
+| Command | What it does | Needs an API key |
+|---|---|---|
+| `npm run bench` | Plays matches between **real models** in the terminal and saves them | Yes |
+| `npm run dev` | Opens the web page, to **watch saved matches** or play demo matches | No |
+
+> The **Launch** button on the web page plays demo matches between scripted bots. The model names there only change the bots' settings, and no model is called. For real results, use `npm run bench`.
+
+## Setup
+
+### 1. Install
+
+You need [Git](https://git-scm.com) and [Node.js](https://nodejs.org) 20.12 or newer (check with `node --version`).
+
+```bash
+git clone https://github.com/subliterate/AOECMP.git
+cd AOECMP
+npm ci
+```
+
+Check that it works by playing a free match between scripted players:
+
+```bash
+npm run bench -- --players baseline,baseline,bot
+```
+
+### 2. Get an OpenRouter API key
+
+1. Sign up at [openrouter.ai](https://openrouter.ai).
+2. Add credit at [openrouter.ai/credits](https://openrouter.ai/credits).
+3. Create a key at [openrouter.ai/keys](https://openrouter.ai/keys). Set a **credit limit** on it, as a backup to the benchmark's own spending cap.
+
+### 3. Save the key
+
+Create a file named `.env` in the project folder with this line:
+
+```
+OPENROUTER_API_KEY=your-key-here
+```
+
+Git ignores this file, so it won't be committed. Never put the key anywhere else in the project. An `OPENROUTER_API_KEY` environment variable also works, and is used instead of the file if both are set.
+
+### 4. Check models and prices for free
+
+```bash
+npm run bench -- --players anthropic/claude-haiku-5.5,openai/gpt-6-luna,google/gemini-4-hydrogen --dry-run
+```
+
+This checks that each model exists and can be used, and shows the most a single decision could cost. It doesn't call the models or check your key. Model ids are listed at [openrouter.ai/models](https://openrouter.ai/models).
+
+### 5. Play a match
+
+Run the same command without `--dry-run`:
+
+```bash
+npm run bench -- --players anthropic/claude-haiku-5.5,openai/gpt-6-luna,google/gemini-4-hydrogen
+```
+
+**This spends OpenRouter credit**, up to $2 unless you change `--max-usd`.
+
+### 6. Watch it
+
+```bash
+npm run dev
+```
+
+Open <http://localhost:5173> and choose the match under **Watch a saved match**. You can pause, change speed, jump to any moment and read each model's notes. Watching is free.
+
+`npm run dev` also makes the page reachable from other devices on your network. To prevent that, use `npx vite` instead.
+
+## Benchmark options
+
+Keep the `--` after `bench`, or npm takes the options for itself.
+
+| Option | Meaning | Default |
+|---|---|---|
+| `--players a,b,c` | Three players: OpenRouter model ids, `baseline` or `bot` | required |
+| `--max-usd` | Spending cap for all matches of the command together | `2` |
+| `--games` | Matches to play, rotating starting positions | `1` |
+| `--parallel` | Matches to play at the same time, at most one per processor core | `1` |
+| `--minutes` | Time limit, in game minutes | `12` |
+| `--every` | Game seconds between a model's decisions | `15` |
+| `--effort` | Reasoning effort for every model; supported levels vary by model | `low` |
+| `--max-tokens` | Output limit per reply, including reasoning | `4000` |
+| `--civ` | Civilization for all players: `britons`, `franks`, `mongols`, `byzantines`, `chinese` or `teutons` | `britons` |
+| `--seed` | Map seed; the same text gives the same map | `BENCH` |
+| `--dry-run` | Check models and show prices, without paid calls | off |
+| `--help` | List the options | |
+
+Two free scripted players are included: `baseline` gives simple orders through the same interface as the models, and `bot` is the web page's scripted bot.
+
+### Comparing models fairly
+
+```bash
+npm run bench -- --players anthropic/claude-haiku-5.5,openai/gpt-6-luna,google/gemini-4-hydrogen --games 12 --parallel 2 --max-usd 5
+```
+
+- Use a multiple of 3 for `--games`. Each group of three shares a map, and every model plays each starting position once.
+- A few matches are not enough to rank models. Play many, on several maps.
+- Reply time counts in the game, so a busy computer or slow connection can affect results.
+
+## How it works
+
+1. Every 15 game seconds, each model gets the game state as JSON. It sees only what its own units have discovered, and isn't told which models it is playing against.
+2. The model replies with orders: what to gather, build, research and train, and whom to attack. A script moves the individual units.
+3. The game pauses while models think, then charges each one its reply time. A model that took 8 seconds has its orders take effect 8 game seconds after what it saw.
+4. Orders are checked one by one. Valid ones take effect, and the model is told why others were rejected. Orders stay in force until replaced.
+5. A match is won by conquest, by holding a Wonder or all five relics, or on score when time runs out.
+
+**When something goes wrong:** refusals, timeouts and cut-off replies count against the model, which keeps its previous orders. If OpenRouter itself fails after several tries, or the spending cap is reached, the match ends with **no result** and no new matches start.
+
+**Spending cap:** before each call, its highest estimated cost is set aside. The call isn't sent if that could exceed the cap. Set the credit limit on your key too, because the cap relies on estimates.
+
+**Privacy:** only the game state and rules are sent to OpenRouter, along with your key to authorize the request.
+
+### Saved matches
+
+Each match is saved as a `.json` file in `bench-results/`, which git ignores. It holds the settings, final standings, every order, and each call's raw reply, tokens, cost and latency. It doesn't contain your API key. The web page replays the match from the saved orders, and warns you if the game has changed since and the replay ends differently.
+
+## Troubleshooting
+
+| Message or problem | What to do |
+|---|---|
+| `Set OPENROUTER_API_KEY…` | Create `.env` in the project folder and run the command from there |
+| `OpenRouter rejected the API key` | Check the key in `.env` for typos, or create a new one |
+| `HTTP 402` | Add credit, or raise the key's credit limit |
+| `HTTP 429` | A rate limit: wait, or lower `--parallel` |
+| `OpenRouter has no model "…"` | Use one of the suggested ids, or look it up on OpenRouter |
+| `… does not support reasoning effort` | Choose one of the levels listed in the message |
+| `… does not support structured outputs` | Choose another model; the benchmark needs this feature |
+| `Spending cap reached` | Raise `--max-usd`, or use cheaper models or fewer matches |
+| A model's replies are all rejected as `not valid JSON` | It is probably running out of tokens while thinking: raise `--max-tokens` or lower `--effort` |
+| No matches are listed on the web page | Use `npm run dev`, or **Open a file** and pick one from `bench-results/` |
+
+## Development
+
+```bash
+npm test           # run the tests; no paid calls are made
+npm run build      # type-check and build into dist/
+npm run preview    # serve the build
+```
+
+| Folder | Contents |
+|---|---|
+| `src/engine/` | Game rules, map generation, scripted bot, and how orders are carried out |
+| `src/bench/` | OpenRouter client, prompt, spending cap, match runner and replays |
+| `src/components/`, `src/render/` | Web page and map drawing |
+| `src/data/` | Civilizations, presets, and the model catalog used by demo matches |
+
+Game rules must give the same result on every computer, or replays break. In `src/engine/`, use the functions in `exactMath.ts` instead of `Math.sin`, `Math.cos`, `Math.atan2` and `Math.hypot`.
+
+### Known issues
+
+- On the River Crossings map, units can get stuck or be pushed into water. The benchmark always plays on Arabia, so it isn't affected.
+- The third starting position may have a slight advantage. Rotating positions with `--games 3` evens this out.
