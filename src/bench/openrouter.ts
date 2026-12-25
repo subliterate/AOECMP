@@ -1,3 +1,4 @@
+import { Spending } from './budget';
 import { Observation } from './observation';
 import { ORDERS_SCHEMA, SYSTEM_PROMPT, userPrompt } from './prompt';
 import { Policy, PolicyReply } from './runMatch';
@@ -34,28 +35,6 @@ export interface CallRecord {
   content: string;
   /** Why there was no usable reply, if so */
   problem: string | null;
-}
-
-/** Holds back the worst-case cost of each call before it is sent, so the cap is never overrun. */
-export class Budget {
-  spentUsd = 0;
-  private heldUsd = 0;
-
-  constructor(readonly capUsd: number) {}
-
-  hold(worstUsd: number): void {
-    if (this.spentUsd + this.heldUsd + worstUsd > this.capUsd) {
-      throw new Error(
-        `Spending cap reached: $${this.spentUsd.toFixed(4)} of $${this.capUsd.toFixed(2)} spent, and the next call could cost up to $${worstUsd.toFixed(4)}`
-      );
-    }
-    this.heldUsd += worstUsd;
-  }
-
-  settle(worstUsd: number, actualUsd: number): void {
-    this.heldUsd -= worstUsd;
-    this.spentUsd += actualUsd;
-  }
 }
 
 function num(v: unknown): number | null {
@@ -114,7 +93,7 @@ export interface OpenRouterOptions {
   effort: string;
   /** Output limit per reply, including reasoning */
   maxTokens: number;
-  budget: Budget;
+  budget: Spending;
   calls: CallRecord[];
   timeoutMs?: number;
   fetchImpl?: FetchLike;
@@ -157,7 +136,7 @@ export function openRouterPolicy(opts: OpenRouterOptions): Policy {
     const worst = worstCaseUsd(model, SYSTEM_PROMPT.length + prompt.length + JSON.stringify(ORDERS_SCHEMA).length, maxTokens);
 
     for (let attempt = 1; ; attempt++) {
-      budget.hold(worst);
+      await budget.hold(worst);
       const record: CallRecord = {
         playerId: obs.you.playerId,
         gameSec: obs.timeSec,

@@ -3,8 +3,10 @@ import { createDefaultConfig } from '../data/presets';
 import { createWorld } from '../engine/mapGen';
 import { parseOrders } from '../engine/orders';
 import { baselinePolicy } from './baselinePolicy';
+import { Budget } from './budget';
 import { buildObservation, Observation } from './observation';
-import { Budget, CallRecord, fetchModels, ModelInfo, openRouterPolicy } from './openrouter';
+import { CallRecord, fetchModels, ModelInfo, openRouterPolicy } from './openrouter';
+import { Link, remoteSpending, runPool, serveSpending } from './matchProcess';
 import { ORDERS_SCHEMA } from './prompt';
 import { MatchAborted, runMatch } from './runMatch';
 
@@ -149,5 +151,90 @@ describe('Model list', () => {
     await expect(fetchModels(['lab/router'], 'low', list)).rejects.toThrow('no fixed price');
     await expect(fetchModels(['lab/fast-1'], 'low', list)).rejects.toThrow('It supports: high');
     expect((await fetchModels(['lab/fast-1'], 'high', list)).get('lab/fast-1')!.promptPrice).toBe(1e-6);
+  });
+});
+
+describe('Shared spending cap', () => {
+  const state = async (p: Promise<void>) => {
+    let s = 'waiting';
+    p.then(() => (s = 'held'), () => (s = 'refused'));
+    await new Promise((r) => setTimeout(r));
+    return s;
+  };
+
+  it('makes a call wait while others could still use up the cap, then admits or refuses it', async () => {
+    const budget = new Budget(1);
+    await budget.hold(0.8);
+    const second = budget.hold(0.8);
+    expect(await state(second)).toBe('waiting');
+    budget.settle(0.8, 0.1);
+    expect(await state(second)).toBe('held');
+    const third = budget.hold(0.5);
+    budget.settle(0.8, 0.7);
+    expect(await state(third)).toBe('refused');
+    expect(budget.spentUsd).toBeCloseTo(0.8);
+  });
+
+  /** Two ends of a process link, delivering asynchronously and as copies, like the real one */
+  function linkPair(): [Link, Link] {
+    const ends: ((m: never) => void)[][] = [[], []];
+    const end = (mine: number): Link => ({
+      send: (m) => void setTimeout(() => ends[1 - mine].forEach((f) => f(structuredClone(m) as never))),
+      onMessage: (f) => void ends[mine].push(f),
+    });
+    return [end(0), end(1)];
+  }
+
+  it('holds across match processes, and counts a crashed one at its worst case', async () => {
+    const budget = new Budget(1);
+    const workers = [0, 1].map(() => {
+      const [parent, child] = linkPair();
+      return { close: serveSpending(parent, budget), spending: remoteSpending(child) };
+    });
+    let active = 0;
+    let refused = 0;
+    await Promise.all(
+      Array.from({ length: 40 }, async (_, i) => {
+        const { spending } = workers[i % 2];
+        try {
+          await spending.hold(0.3);
+        } catch (e) {
+          expect((e as Error).message).toContain('Spending cap reached');
+          refused++;
+          return;
+        }
+        active++;
+        expect(budget.spentUsd + active * 0.05).toBeLessThanOrEqual(1);
+        await new Promise((r) => setTimeout(r, 2));
+        active--;
+        spending.settle(0.3, 0.05);
+      })
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(refused).toBeGreaterThan(0);
+    expect(budget.spentUsd).toBeLessThanOrEqual(1);
+    expect(budget.spentUsd).toBeGreaterThan(0.7);
+
+    const other = new Budget(1);
+    const [parent, child] = linkPair();
+    const close = serveSpending(parent, other);
+    await remoteSpending(child).hold(0.4);
+    close();
+    expect(other.spentUsd).toBeCloseTo(0.4);
+  });
+
+  it('runs a limited number at once, and after a failure finishes those but starts no more', async () => {
+    let active = 0;
+    let most = 0;
+    const finished: number[] = [];
+    await runPool([0, 1, 2, 3, 4, 5], 2, async (n) => {
+      most = Math.max(most, ++active);
+      await new Promise((r) => setTimeout(r, n === 3 ? 20 : 5));
+      active--;
+      finished.push(n);
+      return n !== 2;
+    });
+    expect(most).toBe(2);
+    expect(finished).toEqual([0, 1, 2, 3]);
   });
 });
