@@ -25,9 +25,11 @@ import {
   Vote,
   X,
 } from 'lucide-react';
+import { Replay, SavedMatch } from './bench/replay';
 import { soundEngine } from './audio/soundEngine';
 import { BattlefieldCanvas } from './components/BattlefieldCanvas';
 import { ProviderLogo } from './components/ProviderLogo';
+import { SavedMatches } from './components/SavedMatches';
 import { SetupConsole } from './components/SetupConsole';
 import { DockTab, formatClock, TelemetryDock } from './components/TelemetryDock';
 import { VictoryModal } from './components/VictoryModal';
@@ -44,7 +46,8 @@ import {
   shipNextBuild,
 } from './engine/council';
 import { createWorld } from './engine/mapGen';
-import { stepSimulation } from './engine/simulation';
+import { SimClock } from './engine/simClock';
+import { SIM_DT, stepSimulation } from './engine/simulation';
 import {
   CompetitionConfig,
   PersistentBuildState,
@@ -78,9 +81,14 @@ export const App: React.FC = () => {
   });
 
   const worldRef = useRef<WorldState>(createWorld(config));
+  const [simClock] = useState(() => new SimClock());
   const arenaRootRef = useRef<HTMLDivElement>(null);
   const [, setUiTick] = useState(0);
   const [running, setRunning] = useState(false);
+  /** Set while watching a saved match instead of playing a new one */
+  const [replay, setReplay] = useState<Replay | null>(null);
+  /** Tick the viewer asked to jump to, until the replay has got there */
+  const [seekTick, setSeekTick] = useState<number | null>(null);
   const [speed, setSpeed] = useState(2);
   const [fogPerspective, setFogPerspective] = useState<'god' | 0 | 1 | 2>('god');
   const [autoDirector, setAutoDirector] = useState(true);
@@ -107,8 +115,11 @@ export const App: React.FC = () => {
         activeFeatures: [...b.activeFeatures],
       };
       setConfig(syncedCfg);
+      setReplay(null);
+      setSeekTick(null);
       const fresh = createWorld(syncedCfg);
       worldRef.current = fresh;
+      simClock.reset();
       lastEventIdRef.current = fresh.nextEventId;
       syncedProposalIdsRef.current = new Set();
       setSpeed(syncedCfg.initialSpeed);
@@ -118,8 +129,70 @@ export const App: React.FC = () => {
       setView('arena');
       setUiTick((t) => t + 1);
     },
-    [buildState]
+    [buildState, simClock]
   );
+
+  const startReplay = useCallback(
+    (next: Replay) => {
+      const fresh = next.start();
+      worldRef.current = fresh;
+      simClock.reset();
+      lastEventIdRef.current = fresh.nextEventId;
+      setReplay(next);
+      setSeekTick(null);
+      setFogPerspective('god');
+      setShowVictoryModal(false);
+      setRunning(true);
+      setView('arena');
+    },
+    [simClock]
+  );
+
+  const handleWatch = (match: SavedMatch) => {
+    startReplay(new Replay(match)); // Throws on a damaged file, before anything else changes
+    setSpeed(4);
+    setDrawerTab('thoughts');
+    setDrawerOpen(true);
+  };
+
+  const handleSeek = (tick: number) => {
+    setShowVictoryModal(false);
+    // The slider moves in whole seconds, so its last stop may fall just short of the final tick
+    const end = replay?.match.ticks ?? tick;
+    setSeekTick(end - tick < Math.round(1 / SIM_DT) ? end : tick);
+  };
+
+  const handlePlayPause = useCallback(() => {
+    const w = worldRef.current;
+    if (replay?.finished(w)) startReplay(replay);
+    else if (!w.victory) setRunning((r) => !r);
+  }, [replay, startReplay]);
+
+  // Jump within a replay by computing up to the chosen tick, in slices so the page stays responsive
+  useEffect(() => {
+    if (!replay || seekTick === null) return;
+    // Rewinding starts over on a new world, shown only once it is ready
+    const w = worldRef.current.tickCount > seekTick ? replay.start() : worldRef.current;
+    let rafId = 0;
+    const slice = () => {
+      const until = performance.now() + 30;
+      while (w.tickCount < seekTick && !replay.finished(w) && performance.now() < until) replay.step(w);
+      if (w.tickCount < seekTick && !replay.finished(w)) {
+        rafId = requestAnimationFrame(slice);
+        return;
+      }
+      worldRef.current = w;
+      simClock.reset();
+      lastEventIdRef.current = w.nextEventId - 1;
+      setSeekTick(null);
+      if (replay.finished(w)) {
+        setRunning(false);
+        if (w.victory) setShowVictoryModal(true);
+      }
+    };
+    rafId = requestAnimationFrame(slice);
+    return () => cancelAnimationFrame(rafId);
+  }, [replay, seekTick, simClock]);
 
   const handleLaunch = () => startCompetition(config);
   const handleRematchSameSeed = () => startCompetition(config);
@@ -227,9 +300,12 @@ export const App: React.FC = () => {
 
   const handleStep = () => {
     setRunning(false);
-    for (let i = 0; i < 10; i++) {
-      stepSimulation(worldRef.current, 0.1);
-      if (worldRef.current.victory) break;
+    simClock.reset();
+    const ticksPerSecond = Math.round(1 / SIM_DT);
+    for (let i = 0; i < ticksPerSecond; i++) {
+      if (worldRef.current.victory || replay?.finished(worldRef.current)) break;
+      if (replay) replay.step(worldRef.current);
+      else stepSimulation(worldRef.current);
     }
     if (worldRef.current.victory) setShowVictoryModal(true);
     setUiTick((t) => t + 1);
@@ -257,7 +333,7 @@ export const App: React.FC = () => {
       const w = worldRef.current;
       if (key === ' ') {
         e.preventDefault();
-        if (!w.victory) setRunning((r) => !r);
+        handlePlayPause();
       } else if (key === '1') {
         handleFocusPlayer(w.players[0]);
       } else if (key === '2') {
@@ -274,13 +350,15 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [view, handleFocusPlayer, handleJumpToCoords, handleToggleFullscreen]);
+  }, [view, handlePlayPause, handleFocusPlayer, handleJumpToCoords, handleToggleFullscreen]);
 
   const handleExportJson = () => {
     const w = worldRef.current;
     const payload = {
       exportedAt: new Date().toISOString(),
       competition: w.config,
+      simDt: SIM_DT,
+      orderLog: w.orderLog,
       durationSec: Number(w.timeSec.toFixed(1)),
       victory: w.victory,
       standings: w.players.map((p) => ({
@@ -312,7 +390,7 @@ export const App: React.FC = () => {
 
   // Core Simulation Heartbeat Loop
   useEffect(() => {
-    if (view !== 'arena' || !running) return;
+    if (view !== 'arena' || !running || seekTick !== null) return;
     let lastTs = performance.now();
     let uiAccum = 0;
     let rafId = 0;
@@ -323,16 +401,7 @@ export const App: React.FC = () => {
       const world = worldRef.current;
 
       if (!world.victory) {
-        const simBudget = realDt * speed;
-        const subStep = 0.08;
-        let remaining = simBudget;
-        let guard = 0;
-        while (remaining > 0.001 && guard < 24 && !world.victory) {
-          const step = Math.min(subStep, remaining);
-          stepSimulation(world, step);
-          remaining -= step;
-          guard++;
-        }
+        simClock.advance(world, realDt * speed, replay?.step, replay?.match.ticks);
 
         if (world.events.length > 0) {
           for (const ev of world.events) {
@@ -345,7 +414,15 @@ export const App: React.FC = () => {
         }
 
         const finalVictory = worldRef.current.victory;
-        if (finalVictory) {
+        if (replay) {
+          // Nothing said in a replay may change the build, so council proposals are not synced
+          if (replay.finished(world)) {
+            if (finalVictory) soundEngine.playVictory();
+            setRunning(false);
+            setShowVictoryModal(Boolean(finalVictory));
+            setUiTick((t) => t + 1);
+          }
+        } else if (finalVictory) {
           // Ensure any deliberating proposals finish & convene a Post-Match Proposal if none yet!
           for (const prop of world.councilProposals) {
             if (prop.status === 'deliberating') {
@@ -377,11 +454,12 @@ export const App: React.FC = () => {
 
     rafId = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(rafId);
-  }, [view, running, speed]);
+  }, [view, running, speed, replay, seekTick, simClock, syncResolvedProposalsToBuild]);
 
   if (view === 'setup') {
     return (
       <div className="min-h-screen pb-10">
+        <SavedMatches onWatch={handleWatch} />
         <SetupConsole
           config={config}
           buildState={buildState}
@@ -515,8 +593,8 @@ export const App: React.FC = () => {
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             onClick={() => {
-              if (world.victory) setShowVictoryModal(true);
-              else setRunning((r) => !r);
+              if (world.victory && !replay) setShowVictoryModal(true);
+              else handlePlayPause();
             }}
             className="px-2.5 py-1 rounded-md text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 flex items-center gap-1 cursor-pointer transition"
           >
@@ -552,7 +630,7 @@ export const App: React.FC = () => {
             ))}
           </div>
 
-          <button
+          {!replay && <button
             onClick={() => {
               setDrawerTab('council');
               setDrawerOpen(true);
@@ -577,7 +655,7 @@ export const App: React.FC = () => {
                 +{buildState.queuedNextBuild.length}
               </span>
             )}
-          </button>
+          </button>}
 
           <button
             onClick={() => setDrawerOpen((o) => !o)}
@@ -612,21 +690,21 @@ export const App: React.FC = () => {
             {soundEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
           </button>
 
-          <button
+          {!replay && <button
             onClick={handleRematchNewSeed}
             title="Rematch (New Seed)"
             className="p-1.5 rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 hover:text-amber-200 cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
-          </button>
+          </button>}
 
-          <button
+          {!replay && <button
             onClick={handleExportJson}
             title="Export Match Telemetry JSON"
             className="p-1.5 rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 hover:text-amber-200 cursor-pointer hidden sm:inline-flex"
           >
             <Download className="w-3.5 h-3.5" />
-          </button>
+          </button>}
 
           <button
             onClick={() => {
@@ -641,10 +719,40 @@ export const App: React.FC = () => {
         </div>
       </header>
 
+      {replay && (
+        <div className="shrink-0 border-b border-slate-800 bg-slate-950 px-3 py-1.5 flex items-center gap-3 text-xs z-30">
+          <span className="font-semibold text-amber-200 shrink-0">Replay</span>
+          <input
+            type="range"
+            aria-label="Position in the match"
+            min={0}
+            max={replay.match.ticks}
+            step={Math.round(1 / SIM_DT)}
+            value={seekTick ?? world.tickCount}
+            onChange={(e) => handleSeek(Number(e.target.value))}
+            className="flex-1 accent-amber-500 cursor-pointer"
+          />
+          <span className="font-mono-num text-slate-300 shrink-0">
+            {seekTick !== null && 'Jumping to '}
+            {formatClock((seekTick ?? world.tickCount) * SIM_DT)} / {formatClock(replay.match.ticks * SIM_DT)}
+          </span>
+        </div>
+      )}
+      {replay?.finished(world) && (!replay.matchesSaved(world) || !world.victory) && (
+        <div role="status" className="shrink-0 border-b border-amber-500/40 bg-slate-900 px-3 py-1.5 text-xs text-amber-100 z-30">
+          {!replay.matchesSaved(world)
+            ? 'This replay ended differently from the saved match, because the game has changed since it was played. The saved result is the correct one.'
+            : replay.match.aborted
+              ? `The match stopped here with no result. ${replay.match.aborted}`
+              : 'The match ended here without a winner.'}
+        </div>
+      )}
+
       {/* FULL-RESOLUTION 100% EDGE-TO-EDGE ISOMETRIC GAME VIEWPORT */}
       <div className="relative flex-1 w-full h-full overflow-hidden">
         <BattlefieldCanvas
           worldRef={worldRef}
+          simClock={simClock}
           fogPerspective={fogPerspective}
           onFogPerspectiveChange={setFogPerspective}
           autoDirector={autoDirector}
@@ -734,7 +842,7 @@ export const App: React.FC = () => {
                   <span className="truncate">
                     {civ.emblem} {civ.name} •{' '}
                     <span className={`font-semibold ${STANCE_BADGE[p.stance] ?? 'text-slate-300'}`}>
-                      {p.stance.replace('_', ' ')}
+                      {p.command ? p.command.orders.stance.toUpperCase() : p.stance.replace('_', ' ')}
                     </span>
                   </span>
                   <span className="font-mono-num flex items-center gap-1 shrink-0">
@@ -778,6 +886,7 @@ export const App: React.FC = () => {
             <TelemetryDock
               world={world}
               buildState={buildState}
+              isReplay={replay !== null}
               activeTab={drawerTab}
               onTabChange={setDrawerTab}
               onJumpToCoords={(x, y) => handleJumpToCoords(x, y, 1.35)}
@@ -794,6 +903,7 @@ export const App: React.FC = () => {
         <VictoryModal
           world={world}
           buildState={buildState}
+          onWatchAgain={replay ? () => startReplay(replay) : undefined}
           onTriggerProposal={handleTriggerProposal}
           onResolveProposalNow={handleResolveProposalNow}
           onShipNextBuildAndPlay={() => handleShipNextBuild(true)}

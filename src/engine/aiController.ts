@@ -1,3 +1,4 @@
+import { atan2, cos, hypot, sin } from './exactMath';
 import { CIVILIZATIONS } from '../data/civilizations';
 import {
   AGE_ADVANCE_COSTS,
@@ -15,6 +16,7 @@ import {
   BuildingEntity,
   BuildingType,
   PlayerState,
+  RelicEntity,
   ResourceBag,
   ResourceNode,
   ResourceType,
@@ -85,7 +87,7 @@ function findNearestNode(
   let bestDist = maxDist;
   for (const node of world.resourceNodes) {
     if (node.type !== type || node.amount <= 0) continue;
-    const d = Math.hypot(node.x - x, node.y - y);
+    const d = hypot(node.x - x, node.y - y);
     if (d < bestDist) {
       bestDist = d;
       best = node;
@@ -94,7 +96,7 @@ function findNearestNode(
   return best;
 }
 
-function findBuildSite(
+export function findBuildSite(
   world: WorldState,
   player: PlayerState,
   bType: BuildingType,
@@ -104,7 +106,7 @@ function findBuildSite(
   const def = BUILDING_DEFS[bType];
   const cx = world.width * 0.5;
   const cy = world.height * 0.5;
-  const toCenterAngle = Math.atan2(cy - player.baseCenter.y, cx - player.baseCenter.x);
+  const toCenterAngle = atan2(cy - player.baseCenter.y, cx - player.baseCenter.x);
 
   // Drop-off camps go right next to the closest resource of that type
   if (bType === 'lumber_camp' || bType === 'mining_camp' || bType === 'mill') {
@@ -112,9 +114,9 @@ function findBuildSite(
       bType === 'lumber_camp' ? 'wood' : bType === 'mill' ? 'food' : 'gold';
     const node = findNearestNode(world, player.baseCenter.x, player.baseCenter.y, resType, 450);
     if (node) {
-      const a = Math.atan2(player.baseCenter.y - node.y, player.baseCenter.x - node.x);
-      const tx = Math.max(50, Math.min(world.width - 50, node.x + Math.cos(a) * 34));
-      const ty = Math.max(50, Math.min(world.height - 50, node.y + Math.sin(a) * 34));
+      const a = atan2(player.baseCenter.y - node.y, player.baseCenter.x - node.x);
+      const tx = Math.max(50, Math.min(world.width - 50, node.x + cos(a) * 34));
+      const ty = Math.max(50, Math.min(world.height - 50, node.y + sin(a) * 34));
       if (!isSiteBlocked(world, tx, ty, def.radius + 8)) {
         return { x: tx, y: ty };
       }
@@ -132,8 +134,8 @@ function findBuildSite(
         ? toCenterAngle + rng.range(-spread * 0.5, spread * 0.5)
         : rng.range(0, Math.PI * 2);
     const dist = rng.range(minR, maxR);
-    const x = Math.max(60, Math.min(world.width - 60, player.baseCenter.x + Math.cos(angle) * dist));
-    const y = Math.max(60, Math.min(world.height - 60, player.baseCenter.y + Math.sin(angle) * dist));
+    const x = Math.max(60, Math.min(world.width - 60, player.baseCenter.x + cos(angle) * dist));
+    const y = Math.max(60, Math.min(world.height - 60, player.baseCenter.y + sin(angle) * dist));
     if (!isSiteBlocked(world, x, y, def.radius + 10)) {
       return { x, y };
     }
@@ -144,15 +146,15 @@ function findBuildSite(
 function isSiteBlocked(world: WorldState, x: number, y: number, clearance: number): boolean {
   if (isWaterAt(world, x, y)) return true;
   for (const b of world.buildings) {
-    if (Math.hypot(b.x - x, b.y - y) < b.radius + clearance) return true;
+    if (hypot(b.x - x, b.y - y) < b.radius + clearance) return true;
   }
   for (const n of world.resourceNodes) {
-    if (n.amount > 0 && Math.hypot(n.x - x, n.y - y) < n.radius + clearance * 0.65) return true;
+    if (n.amount > 0 && hypot(n.x - x, n.y - y) < n.radius + clearance * 0.65) return true;
   }
   return false;
 }
 
-function placeBuilding(
+export function placeBuilding(
   world: WorldState,
   player: PlayerState,
   bType: BuildingType,
@@ -289,7 +291,7 @@ function chooseTargetEnemy(world: WorldState, player: PlayerState): PlayerState 
     priority += (enemy.score / 120) * (0.35 + adaptFactor * 0.85);
 
     // Threat 4: Proximity
-    const dist = Math.hypot(
+    const dist = hypot(
       enemy.baseCenter.x - player.baseCenter.x,
       enemy.baseCenter.y - player.baseCenter.y
     );
@@ -300,7 +302,7 @@ function chooseTargetEnemy(world: WorldState, player: PlayerState): PlayerState 
       (u) =>
         u.ownerId === enemy.id &&
         UNIT_DEFS[u.type].unitClass !== 'civilian' &&
-        Math.hypot(u.x - player.baseCenter.x, u.y - player.baseCenter.y) < 310
+        hypot(u.x - player.baseCenter.x, u.y - player.baseCenter.y) < 310
     ).length;
     priority += enemyRaidersNearUs * 18;
 
@@ -378,6 +380,50 @@ function chooseCounterMilitaryUnit(
   return rng.pick(affordable);
 }
 
+export function commandMonks(
+  monks: UnitEntity[],
+  military: UnitEntity[],
+  myBuildings: BuildingEntity[],
+  uncapturedRelics: RelicEntity[]
+): void {
+  const myMonastery = myBuildings.find((b) => b.type === 'monastery' && b.complete);
+  for (const monk of monks) {
+    if (monk.carryingRelicId !== null) {
+      if (myMonastery) {
+        monk.state = 'carrying_relic';
+        monk.targetBuildingId = myMonastery.id;
+        monk.targetPos = { x: myMonastery.x, y: myMonastery.y };
+      }
+      continue;
+    }
+
+    // Grab nearest uncaptured relic!
+    if (myMonastery && uncapturedRelics.length > 0) {
+      let nearestRelic = uncapturedRelics[0];
+      let nearestDist = Infinity;
+      for (const r of uncapturedRelics) {
+        const d = hypot(r.x - monk.x, r.y - monk.y);
+        if (d < nearestDist) {
+          nearestDist = d;
+          nearestRelic = r;
+        }
+      }
+      monk.state = 'carrying_relic';
+      monk.targetRelicId = nearestRelic.id;
+      monk.targetPos = { x: nearestRelic.x, y: nearestRelic.y };
+      continue;
+    }
+
+    // Otherwise trail behind wounded allies to heal
+    const woundedAlly = military.find((u) => u.hp < u.maxHp * 0.88);
+    if (woundedAlly) {
+      monk.state = 'healing';
+      monk.targetEntityId = woundedAlly.id;
+      monk.targetPos = { x: woundedAlly.x, y: woundedAlly.y };
+    }
+  }
+}
+
 export function runAiDecisionCycle(world: WorldState, player: PlayerState): void {
   if (!player.alive) return;
 
@@ -432,7 +478,7 @@ export function runAiDecisionCycle(world: WorldState, player: PlayerState): void
     (u) =>
       u.ownerId !== player.id &&
       UNIT_DEFS[u.type].unitClass !== 'civilian' &&
-      Math.hypot(u.x - player.baseCenter.x, u.y - player.baseCenter.y) < 340
+      hypot(u.x - player.baseCenter.x, u.y - player.baseCenter.y) < 340
   );
 
   const targetEnemy = chooseTargetEnemy(world, player);
@@ -843,7 +889,7 @@ export function runAiDecisionCycle(world: WorldState, player: PlayerState): void
 
   // 7. SCOUTING (Map Vision models scout systematically across relics & rival spawns)
   for (const scout of scouts) {
-    if (scout.state === 'idle' || (scout.state === 'moving' && scout.targetPos && Math.hypot(scout.x - scout.targetPos.x, scout.y - scout.targetPos.y) < 35)) {
+    if (scout.state === 'idle' || (scout.state === 'moving' && scout.targetPos && hypot(scout.x - scout.targetPos.x, scout.y - scout.targetPos.y) < 35)) {
       const patrolTargets: Vec2[] = [
         { x: world.width * 0.5, y: world.height * 0.5 },
         ...world.relics.filter((r) => r.ownerId === null).map((r) => ({ x: r.x, y: r.y })),
@@ -864,42 +910,7 @@ export function runAiDecisionCycle(world: WorldState, player: PlayerState): void
   }
 
   // 8. MONK RELIC HUNTING & ARMY HEALING
-  const myMonastery = myBuildings.find((b) => b.type === 'monastery' && b.complete);
-  for (const monk of monks) {
-    if (monk.carryingRelicId !== null) {
-      if (myMonastery) {
-        monk.state = 'carrying_relic';
-        monk.targetBuildingId = myMonastery.id;
-        monk.targetPos = { x: myMonastery.x, y: myMonastery.y };
-      }
-      continue;
-    }
-
-    // Grab nearest uncaptured relic!
-    if (myMonastery && uncapturedRelics.length > 0) {
-      let nearestRelic = uncapturedRelics[0];
-      let nearestDist = Infinity;
-      for (const r of uncapturedRelics) {
-        const d = Math.hypot(r.x - monk.x, r.y - monk.y);
-        if (d < nearestDist) {
-          nearestDist = d;
-          nearestRelic = r;
-        }
-      }
-      monk.state = 'carrying_relic';
-      monk.targetRelicId = nearestRelic.id;
-      monk.targetPos = { x: nearestRelic.x, y: nearestRelic.y };
-      continue;
-    }
-
-    // Otherwise trail behind wounded allies to heal
-    const woundedAlly = military.find((u) => u.hp < u.maxHp * 0.88);
-    if (woundedAlly) {
-      monk.state = 'healing';
-      monk.targetEntityId = woundedAlly.id;
-      monk.targetPos = { x: woundedAlly.x, y: woundedAlly.y };
-    }
-  }
+  commandMonks(monks, military, myBuildings, uncapturedRelics);
 
   // 9. TACTICAL ARMY COMMANDS (Coordinated Squads, Defending, Raiding, & Micro Kiting)
   const combatArmy = military.filter((u) => u.type !== 'scout' || player.age >= 2);
@@ -926,8 +937,8 @@ export function runAiDecisionCycle(world: WorldState, player: PlayerState): void
       const a = (idx / Math.max(1, combatArmy.length)) * Math.PI * 2;
       unit.state = 'moving';
       unit.targetPos = {
-        x: myWonder.x + Math.cos(a) * 95,
-        y: myWonder.y + Math.sin(a) * 95,
+        x: myWonder.x + cos(a) * 95,
+        y: myWonder.y + sin(a) * 95,
       };
     }
   } else if (combatArmy.length >= pushThreshold && targetEnemy) {
@@ -963,14 +974,14 @@ export function runAiDecisionCycle(world: WorldState, player: PlayerState): void
       // High-microSpeed models kite wounded archers away from nearby melee!
       if (UNIT_DEFS[u.type].ranged && profile.microSpeed >= 80 && u.hp < u.maxHp * 0.55) {
         const nearMelee = world.units.find(
-          (e) => e.ownerId !== player.id && !UNIT_DEFS[e.type].ranged && Math.hypot(e.x - u.x, e.y - u.y) < 55
+          (e) => e.ownerId !== player.id && !UNIT_DEFS[e.type].ranged && hypot(e.x - u.x, e.y - u.y) < 55
         );
         if (nearMelee) {
-          const awayAngle = Math.atan2(u.y - nearMelee.y, u.x - nearMelee.x);
+          const awayAngle = atan2(u.y - nearMelee.y, u.x - nearMelee.x);
           u.state = 'moving';
           u.targetPos = {
-            x: Math.max(40, Math.min(world.width - 40, u.x + Math.cos(awayAngle) * 75)),
-            y: Math.max(40, Math.min(world.height - 40, u.y + Math.sin(awayAngle) * 75)),
+            x: Math.max(40, Math.min(world.width - 40, u.x + cos(awayAngle) * 75)),
+            y: Math.max(40, Math.min(world.height - 40, u.y + sin(awayAngle) * 75)),
           };
           continue;
         }
@@ -1002,7 +1013,7 @@ export function runAiDecisionCycle(world: WorldState, player: PlayerState): void
   }
 }
 
-function applyTechEffectToExisting(world: WorldState, player: PlayerState, techId: TechId): void {
+export function applyTechEffectToExisting(world: WorldState, player: PlayerState, techId: TechId): void {
   for (const u of world.units) {
     if (u.ownerId !== player.id) continue;
     const cls = UNIT_DEFS[u.type].unitClass;

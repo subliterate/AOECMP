@@ -1,11 +1,14 @@
+import { atan2, cos, hypot, sin } from './exactMath';
 import { CIVILIZATIONS } from '../data/civilizations';
 import { getModelById } from '../data/models';
 import { BUILDING_DEFS, MAP_DIMENSIONS, UNIT_DEFS } from './constants';
 import { getBuildingModifiers, getUnitStatModifiers } from './council';
+import { createCommandState } from './orders';
 import { createRng, hashSeed } from './rng';
 import {
   BuildingEntity,
   CompetitionConfig,
+  PlayerBrand,
   PlayerState,
   RelicEntity,
   ResourceNode,
@@ -34,6 +37,12 @@ export function isWaterAt(world: Pick<WorldState, 'terrain' | 'fogCols' | 'fogRo
   return world.terrain[row * world.fogCols + col] === 2;
 }
 
+/** Logo for a player named by its OpenRouter id, such as anthropic/claude-haiku-5.5 */
+function brandOf(displayName: string): PlayerBrand {
+  const lab = displayName.split('/')[0];
+  return lab === 'google' ? 'gemini' : lab === 'anthropic' || lab === 'openai' ? lab : 'other';
+}
+
 export function createWorld(config: CompetitionConfig): WorldState {
   const seedNumber = hashSeed(config.seed || 'AOECMP');
   const rng = createRng(seedNumber);
@@ -45,7 +54,7 @@ export function createWorld(config: CompetitionConfig): WorldState {
     for (let c = 0; c < fogCols; c++) {
       const nx = c / fogCols - 0.5;
       const ny = r / fogRows - 0.5;
-      const wave = Math.sin(nx * 9 + seedNumber * 0.01) * Math.cos(ny * 9 - seedNumber * 0.015);
+      const wave = sin(nx * 9 + seedNumber * 0.01) * cos(ny * 9 - seedNumber * 0.015);
       if (wave > 0.55) {
         terrain[r * fogCols + c] = 1;
       }
@@ -60,8 +69,8 @@ export function createWorld(config: CompetitionConfig): WorldState {
   const spawnCenters: [Vec2, Vec2, Vec2] = [0, 1, 2].map((idx) => {
     const a = baseAngleOffset + (idx * Math.PI * 2) / 3;
     return {
-      x: cx + Math.cos(a) * spawnRadius,
-      y: cy + Math.sin(a) * spawnRadius,
+      x: cx + cos(a) * spawnRadius,
+      y: cy + sin(a) * spawnRadius,
     };
   }) as [Vec2, Vec2, Vec2];
 
@@ -73,13 +82,13 @@ export function createWorld(config: CompetitionConfig): WorldState {
         const wy = ((r + 0.5) / fogRows) * height;
         const dx = wx - cx;
         const dy = wy - cy;
-        const distCenter = Math.hypot(dx, dy);
+        const distCenter = hypot(dx, dy);
         if (distCenter < 55) continue; // central island plaza
-        const angle = Math.atan2(dy, dx);
+        const angle = atan2(dy, dx);
         for (let k = 0; k < 3; k++) {
           const spokeAngle = baseAngleOffset + ((k + 0.5) * Math.PI * 2) / 3;
-          let diff = Math.abs(Math.atan2(Math.sin(angle - spokeAngle), Math.cos(angle - spokeAngle)));
-          const perpDist = Math.sin(diff) * distCenter;
+          let diff = Math.abs(atan2(sin(angle - spokeAngle), cos(angle - spokeAngle)));
+          const perpDist = sin(diff) * distCenter;
           if (diff < Math.PI * 0.45 && perpDist < 34) {
             // Leave two wide fordable shallows/bridges along each spoke
             const isBridge =
@@ -102,7 +111,7 @@ export function createWorld(config: CompetitionConfig): WorldState {
     if (isWaterAt({ terrain, fogCols, fogRows, width, height }, clampedX, clampedY)) return;
     // Keep clear of spawn Town Centers
     for (const sc of spawnCenters) {
-      if (Math.hypot(clampedX - sc.x, clampedY - sc.y) < 76) return;
+      if (hypot(clampedX - sc.x, clampedY - sc.y) < 76) return;
     }
     const amount = Math.round(baseAmount * abund);
     resourceNodes.push({
@@ -119,45 +128,45 @@ export function createWorld(config: CompetitionConfig): WorldState {
   // Guaranteed starting resources around every player's base (symmetric fairness)
   for (let i = 0; i < 3; i++) {
     const sc = spawnCenters[i];
-    const outwardAngle = Math.atan2(sc.y - cy, sc.x - cx);
+    const outwardAngle = atan2(sc.y - cy, sc.x - cx);
 
     // Berry grove (food)
     const berryAngle = outwardAngle + 0.85;
-    const bx = sc.x + Math.cos(berryAngle) * 125;
-    const by = sc.y + Math.sin(berryAngle) * 125;
+    const bx = sc.x + cos(berryAngle) * 125;
+    const by = sc.y + sin(berryAngle) * 125;
     for (let k = 0; k < 5; k++) {
       const a = (k / 5) * Math.PI * 2;
-      addNode('food', bx + Math.cos(a) * 20, by + Math.sin(a) * 20, 420, 12);
+      addNode('food', bx + cos(a) * 20, by + sin(a) * 20, 420, 12);
     }
 
     // Secondary forage/farmable food patch
     const berry2Angle = outwardAngle - 1.1;
-    const b2x = sc.x + Math.cos(berry2Angle) * 155;
-    const b2y = sc.y + Math.sin(berry2Angle) * 155;
+    const b2x = sc.x + cos(berry2Angle) * 155;
+    const b2y = sc.y + sin(berry2Angle) * 155;
     for (let k = 0; k < 4; k++) {
       const a = (k / 4) * Math.PI * 2;
-      addNode('food', b2x + Math.cos(a) * 20, b2y + Math.sin(a) * 20, 400, 12);
+      addNode('food', b2x + cos(a) * 20, b2y + sin(a) * 20, 400, 12);
     }
 
     // Primary woodline behind base
     for (let k = 0; k < 14; k++) {
       const a = outwardAngle - 0.65 + (k / 13) * 1.3;
       const dist = 135 + (k % 2) * 24 + rng.range(-6, 6);
-      addNode('wood', sc.x + Math.cos(a) * dist, sc.y + Math.sin(a) * dist, 380, 13);
+      addNode('wood', sc.x + cos(a) * dist, sc.y + sin(a) * dist, 380, 13);
     }
 
     // Starting Gold vein
     const goldAngle = outwardAngle - 2.1;
-    const gx = sc.x + Math.cos(goldAngle) * 145;
-    const gy = sc.y + Math.sin(goldAngle) * 145;
+    const gx = sc.x + cos(goldAngle) * 145;
+    const gy = sc.y + sin(goldAngle) * 145;
     for (let k = 0; k < 4; k++) {
       addNode('gold', gx + (k % 2) * 24 - 12, gy + Math.floor(k / 2) * 22 - 11, 750, 13);
     }
 
     // Starting Stone quarry
     const stoneAngle = outwardAngle + 2.05;
-    const sx = sc.x + Math.cos(stoneAngle) * 155;
-    const sy = sc.y + Math.sin(stoneAngle) * 155;
+    const sx = sc.x + cos(stoneAngle) * 155;
+    const sy = sc.y + sin(stoneAngle) * 155;
     for (let k = 0; k < 3; k++) {
       addNode('stone', sx + (k - 1) * 22, sy + (k % 2) * 16 - 8, 650, 13);
     }
@@ -168,13 +177,13 @@ export function createWorld(config: CompetitionConfig): WorldState {
   for (let k = 0; k < centerGoldCount; k++) {
     const a = (k / centerGoldCount) * Math.PI * 2 + rng.range(-0.12, 0.12);
     const dist = config.mapType === 'gold_rush' ? rng.range(30, 155) : rng.range(55, 135);
-    addNode('gold', cx + Math.cos(a) * dist, cy + Math.sin(a) * dist, 950, 14);
+    addNode('gold', cx + cos(a) * dist, cy + sin(a) * dist, 950, 14);
   }
 
   for (let k = 0; k < 6; k++) {
     const a = (k / 6) * Math.PI * 2 + 0.3;
     const dist = rng.range(110, 195);
-    addNode('stone', cx + Math.cos(a) * dist, cy + Math.sin(a) * dist, 720, 13);
+    addNode('stone', cx + cos(a) * dist, cy + sin(a) * dist, 720, 13);
   }
 
   // Forest groves across map (extra dense for Black Forest!)
@@ -184,10 +193,10 @@ export function createWorld(config: CompetitionConfig): WorldState {
     const gx = rng.range(90, width - 90);
     const gy = rng.range(90, height - 90);
     // Don't block dead center on Gold Rush
-    if (config.mapType === 'gold_rush' && Math.hypot(gx - cx, gy - cy) < 185) continue;
+    if (config.mapType === 'gold_rush' && hypot(gx - cx, gy - cy) < 185) continue;
     let tooCloseToBase = false;
     for (const sc of spawnCenters) {
-      if (Math.hypot(gx - sc.x, gy - sc.y) < 175) tooCloseToBase = true;
+      if (hypot(gx - sc.x, gy - sc.y) < 175) tooCloseToBase = true;
     }
     if (tooCloseToBase) continue;
     for (let t = 0; t < treesPerGrove; t++) {
@@ -199,8 +208,8 @@ export function createWorld(config: CompetitionConfig): WorldState {
   for (let f = 0; f < 6; f++) {
     const a = (f / 6) * Math.PI * 2 + baseAngleOffset + 0.5;
     const dist = spawnRadius * 0.72;
-    const fx = cx + Math.cos(a) * dist;
-    const fy = cy + Math.sin(a) * dist;
+    const fx = cx + cos(a) * dist;
+    const fy = cy + sin(a) * dist;
     for (let k = 0; k < 3; k++) {
       addNode('food', fx + rng.range(-18, 18), fy + rng.range(-18, 18), 420, 12);
     }
@@ -213,8 +222,8 @@ export function createWorld(config: CompetitionConfig): WorldState {
     const dist = r === 0 ? 18 : spawnRadius * 0.52;
     relics.push({
       id: nextEntityId++,
-      x: cx + Math.cos(a) * dist,
-      y: cy + Math.sin(a) * dist,
+      x: cx + cos(a) * dist,
+      y: cy + sin(a) * dist,
       carrierUnitId: null,
       garrisonBuildingId: null,
       ownerId: null,
@@ -226,7 +235,15 @@ export function createWorld(config: CompetitionConfig): WorldState {
 
   const players = ([0, 1, 2] as const).map((slotIdx) => {
     const slot = config.slots[slotIdx];
-    const model = getModelById(slot.modelId);
+    const catalogModel = getModelById(slot.modelId);
+    const model = slot.displayName
+      ? {
+          ...catalogModel,
+          name: slot.displayName,
+          shortName: slot.displayName.split('/').pop()!,
+          provider: brandOf(slot.displayName),
+        }
+      : catalogModel;
     const resolvedCiv = slot.civ === 'auto' ? model.preferredCiv : slot.civ;
     const civMod = CIVILIZATIONS[resolvedCiv].modifiers;
     const base = spawnCenters[slotIdx];
@@ -265,7 +282,7 @@ export function createWorld(config: CompetitionConfig): WorldState {
 
     // Arena map: start with 2 defensive Watch Towers framing the base
     if (config.mapType === 'arena') {
-      const toCenter = Math.atan2(cy - base.y, cx - base.x);
+      const toCenter = atan2(cy - base.y, cx - base.x);
       const twMod = getBuildingModifiers(config.activeFeatures, 'watch_tower');
       for (const offset of [-0.55, 0.55]) {
         const twDef = BUILDING_DEFS.watch_tower;
@@ -274,8 +291,8 @@ export function createWorld(config: CompetitionConfig): WorldState {
           id: nextEntityId++,
           ownerId: slotIdx,
           type: 'watch_tower',
-          x: base.x + Math.cos(toCenter + offset) * 105,
-          y: base.y + Math.sin(toCenter + offset) * 105,
+          x: base.x + cos(toCenter + offset) * 105,
+          y: base.y + sin(toCenter + offset) * 105,
           radius: twDef.radius,
           hp: twHp,
           maxHp: twHp,
@@ -300,8 +317,8 @@ export function createWorld(config: CompetitionConfig): WorldState {
         id: nextEntityId++,
         ownerId: slotIdx,
         type: 'villager',
-        x: base.x + Math.cos(a) * 52,
-        y: base.y + Math.sin(a) * 52,
+        x: base.x + cos(a) * 52,
+        y: base.y + sin(a) * 52,
         vx: 0,
         vy: 0,
         hp: vHp,
@@ -331,13 +348,13 @@ export function createWorld(config: CompetitionConfig): WorldState {
     const sMod = getUnitStatModifiers(config.activeFeatures, 'scout');
     const sHp = Math.round(sDef.hp * (civMod.cavalryHpMult ?? 1) * sMod.hpMult);
     const sSpeed = Math.round(sDef.speed * (civMod.cavalrySpeedMult ?? 1) * sMod.speedMult);
-    const toCenter = Math.atan2(cy - base.y, cx - base.x);
+    const toCenter = atan2(cy - base.y, cx - base.x);
     units.push({
       id: nextEntityId++,
       ownerId: slotIdx,
       type: 'scout',
-      x: base.x + Math.cos(toCenter) * 68,
-      y: base.y + Math.sin(toCenter) * 68,
+      x: base.x + cos(toCenter) * 68,
+      y: base.y + sin(toCenter) * 68,
       vx: 0,
       vy: 0,
       hp: sHp,
@@ -363,6 +380,7 @@ export function createWorld(config: CompetitionConfig): WorldState {
 
     const p: PlayerState = {
       id: slotIdx,
+      command: slot.control === 'orders' ? createCommandState() : null,
       config: slot,
       model,
       resolvedCiv,
@@ -407,10 +425,10 @@ export function createWorld(config: CompetitionConfig): WorldState {
         ageTimings: { [config.startingAge]: 0 },
         decisionsMade: 0,
         totalThinkingMs: 0,
-        avgLatencyMs: model.benchmarks.decisionLatencyMs,
+        avgLatencyMs: slot.control === 'orders' ? 0 : model.benchmarks.decisionLatencyMs,
         tokensUsed: 0,
         estimatedCostUsd: 0,
-        currentEapm: model.rtsProfile.baseEapm,
+        currentEapm: slot.control === 'orders' ? 0 : model.rtsProfile.baseEapm,
         peakArmyValue: 0,
         relicGoldGenerated: 0,
       },
@@ -455,5 +473,6 @@ export function createWorld(config: CompetitionConfig): WorldState {
     councilProposals: [],
     nextAutoProposalAtSec: 75,
     victory: null,
+    orderLog: [],
   };
 }

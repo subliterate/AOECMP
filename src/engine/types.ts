@@ -1,4 +1,6 @@
 export type ModelProvider = 'gemini' | 'anthropic' | 'openai';
+/** 'other' = a benchmark player from any other lab, or a scripted one */
+export type PlayerBrand = ModelProvider | 'other';
 
 export type AgeId = 1 | 2 | 3 | 4; // 1: Dark, 2: Feudal, 3: Castle, 4: Imperial
 
@@ -99,6 +101,10 @@ export interface CompetitorSlotConfig {
   teamName: string;
   /** Aggression bias override: -2 (defensive) to +2 (hyper-aggressive), 0 = model benchmark natural default */
   aggressionBias: number;
+  /** 'orders' = steered by submitted orders (a real model); default is the built-in scripted bot */
+  control?: 'scripted' | 'orders';
+  /** Shown instead of the catalog name, for players that are not in the catalog */
+  displayName?: string;
 }
 
 export interface VictoryGoalsConfig {
@@ -159,7 +165,7 @@ export interface ModelVote {
   playerId: 0 | 1 | 2;
   modelId: string;
   modelName: string;
-  provider: ModelProvider;
+  provider: PlayerBrand;
   choice: VoteChoice;
   confidence: number; // 0-100
   rationale: string;
@@ -174,7 +180,7 @@ export interface CouncilProposal {
   proposedByPlayerId: 0 | 1 | 2;
   proposedByModelId: string;
   proposedByModelName: string;
-  proposedByProvider: ModelProvider;
+  proposedByProvider: PlayerBrand;
   proposedAtSec: number;
   pitch: string;
   votes: ModelVote[];
@@ -427,10 +433,72 @@ export interface PlayerTelemetry {
   relicGoldGenerated: number;
 }
 
+export type SpendCategory = 'age' | 'research' | 'build' | 'villagers' | 'army';
+
+/** Standing strategic orders. They stay in force until a later reply replaces a field. */
+export interface Orders {
+  /** Relative share of villagers per resource */
+  gather: ResourceBag;
+  /** Villager count to train up to */
+  villagers: number;
+  advanceAge: boolean;
+  /** Techs to research, in order */
+  research: TechId[];
+  /** Buildings to place, in order; each entry is one building and is removed once placed */
+  build: BuildingType[];
+  /** Number of each unit type to keep alive */
+  army: Partial<Record<UnitType, number>>;
+  /** Earlier categories reserve resources ahead of later ones */
+  priority: SpendCategory[];
+  stance: 'defend' | 'rally' | 'attack';
+  /** Player to attack; required while stance is 'attack' */
+  target: 0 | 1 | 2 | null;
+  collectRelics: boolean;
+  note: string;
+}
+
+export interface KnownBuilding {
+  id: number;
+  ownerId: 0 | 1 | 2;
+  type: BuildingType;
+  x: number;
+  y: number;
+  lastSeenSec: number;
+}
+
+export interface CommandState {
+  orders: Orders;
+  /** Problems with the latest reply */
+  rejected: string[];
+  /** Orders that cannot currently be carried out, and why */
+  blocked: string[];
+  /** Enemy buildings this player has seen, including ones now back under fog */
+  knownBuildings: Record<number, KnownBuilding>;
+}
+
+export interface ReplyUsage {
+  latencyMs: number;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
+}
+
+export interface OrderLogEntry {
+  /** Tick the orders took effect on */
+  tick: number;
+  playerId: 0 | 1 | 2;
+  /** Only the fields that passed validation */
+  accepted: Partial<Orders>;
+  rejected: string[];
+  usage: ReplyUsage;
+}
+
 export interface PlayerState {
+  /** Set only for order-driven players; null means the scripted bot plays */
+  command: CommandState | null;
   id: 0 | 1 | 2;
   config: CompetitorSlotConfig;
-  model: ModelSpec;
+  model: Omit<ModelSpec, 'provider'> & { provider: PlayerBrand };
   resolvedCiv: ResolvedCivId;
   age: AgeId;
   advancingToAge: AgeId | null;
@@ -548,4 +616,6 @@ export interface WorldState {
   councilProposals: CouncilProposal[];
   nextAutoProposalAtSec: number;
   victory: VictoryResult | null;
+  /** With the config, enough to replay an order-driven match exactly */
+  orderLog: OrderLogEntry[];
 }

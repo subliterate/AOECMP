@@ -1,8 +1,8 @@
 import React from 'react';
-import { ModelProvider } from '../engine/types';
+import { PlayerBrand } from '../engine/types';
 
 interface ProviderLogoProps {
-  provider: ModelProvider;
+  provider: PlayerBrand;
   size?: number;
   className?: string;
 }
@@ -52,6 +52,15 @@ export const ProviderLogo: React.FC<ProviderLogoProps> = ({
           fill="#fb923c"
         />
         <path d="M7.2 4H10.1L5.4 20H2.4L7.2 4Z" fill="#fdba74" />
+      </svg>
+    );
+  }
+
+  if (provider === 'other') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+        <circle cx="12" cy="12" r="8.5" stroke="#94a3b8" strokeWidth="1.8" />
+        <circle cx="12" cy="12" r="3" fill="#cbd5e1" />
       </svg>
     );
   }

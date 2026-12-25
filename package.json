@@ -8,6 +8,7 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview --host 0.0.0.0",
     "test": "vitest run",
+    "bench": "vite-node src/bench/cli.ts --",
     "test:watch": "vitest"
   },
   "dependencies": {

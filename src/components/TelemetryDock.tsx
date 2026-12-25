@@ -17,6 +17,8 @@ import { RadarChart } from './RadarChart';
 interface TelemetryDockProps {
   world: WorldState;
   buildState: PersistentBuildState;
+  /** Watching a saved match: hides the council and the catalog's benchmark figures */
+  isReplay?: boolean;
   activeTab?: DockTab;
   onTabChange?: (t: DockTab) => void;
   onJumpToCoords: (x: number, y: number) => void;
@@ -196,6 +198,7 @@ export const LiveSvgChart: React.FC<MiniLineChartProps> = ({
 export const TelemetryDock: React.FC<TelemetryDockProps> = ({
   world,
   buildState,
+  isReplay = false,
   activeTab,
   onTabChange,
   onJumpToCoords,
@@ -237,13 +240,13 @@ export const TelemetryDock: React.FC<TelemetryDockProps> = ({
   return (
     <div className="imperial-panel rounded-xl flex flex-col h-full min-h-[480px] overflow-hidden">
       {/* Dock Tab Bar */}
-      <div className="grid grid-cols-4 border-b border-slate-800 bg-slate-950/60 p-1 gap-1 shrink-0">
+      <div className={`grid ${isReplay ? 'grid-cols-3' : 'grid-cols-4'} border-b border-slate-800 bg-slate-950/60 p-1 gap-1 shrink-0`}>
         {[
           { id: 'charts' as const, label: 'Charts', icon: BarChart3, badge: 0 },
           { id: 'thoughts' as const, label: 'Stream', icon: Brain, badge: 0 },
           { id: 'council' as const, label: 'Council', icon: Vote, badge: activeDebates + queuedCount },
           { id: 'matrix' as const, label: 'H2H', icon: Cpu, badge: 0 },
-        ].map((t) => {
+        ].filter((t) => !isReplay || t.id !== 'council').map((t) => {
           const Icon = t.icon;
           const active = tab === t.id;
           return (
@@ -412,9 +415,9 @@ export const TelemetryDock: React.FC<TelemetryDockProps> = ({
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-400 leading-snug">{ev.detail}</p>
-                    {(ev.latencyMs !== undefined || ev.tokens !== undefined) && (
+                    {(ev.latencyMs !== undefined || ev.tokens !== undefined) && (!isReplay || p?.command) && (
                       <div className="mt-1 flex items-center gap-2 text-[10px] font-mono-num text-slate-500">
-                        {ev.latencyMs !== undefined && <span>TTFT {ev.latencyMs}ms</span>}
+                        {ev.latencyMs !== undefined && <span>{isReplay ? 'Reply' : 'TTFT'} {ev.latencyMs}ms</span>}
                         {ev.tokens !== undefined && <span>• {ev.tokens.toLocaleString()} tok</span>}
                       </div>
                     )}
@@ -425,7 +428,7 @@ export const TelemetryDock: React.FC<TelemetryDockProps> = ({
           </>
         )}
 
-        {tab === 'council' && (
+        {tab === 'council' && !isReplay && (
           <CouncilPanel
             world={world}
             buildState={buildState}
@@ -509,15 +512,18 @@ export const TelemetryDock: React.FC<TelemetryDockProps> = ({
                     },
                     {
                       label: 'Avg Latency',
+                      modelOnly: true, // Simulated for the scripted bot
                       fn: (p: WorldState['players'][number]) => `${p.telemetry.avgLatencyMs}ms`,
                     },
                     {
                       label: 'Tokens Used',
+                      modelOnly: true,
                       fn: (p: WorldState['players'][number]) =>
                         `${(p.telemetry.tokensUsed / 1000).toFixed(1)}K`,
                     },
                     {
                       label: 'Est. Cost',
+                      modelOnly: true,
                       fn: (p: WorldState['players'][number]) =>
                         `$${p.telemetry.estimatedCostUsd.toFixed(3)}`,
                     },
@@ -526,7 +532,7 @@ export const TelemetryDock: React.FC<TelemetryDockProps> = ({
                       <td className="py-1.5 px-2.5 font-sans text-slate-300">{row.label}</td>
                       {world.players.map((p) => (
                         <td key={p.id} className="py-1.5 px-2 text-right text-slate-100">
-                          {row.fn(p)}
+                          {isReplay && !p.command && row.modelOnly ? '–' : row.fn(p)}
                         </td>
                       ))}
                     </tr>
@@ -536,7 +542,7 @@ export const TelemetryDock: React.FC<TelemetryDockProps> = ({
             </div>
 
             {/* Underlying Benchmark Profile Radar */}
-            <div className="bg-slate-950/80 border border-slate-800 rounded-xl p-3">
+            {!isReplay && <div className="bg-slate-950/80 border border-slate-800 rounded-xl p-3">
               <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-300 flex items-center gap-1.5 mb-1">
                 <Activity className="w-3.5 h-3.5 text-amber-400" />
                 Model Benchmark Capabilities
@@ -567,7 +573,7 @@ export const TelemetryDock: React.FC<TelemetryDockProps> = ({
                   </div>
                 ))}
               </div>
-            </div>
+            </div>}
           </div>
         )}
       </div>

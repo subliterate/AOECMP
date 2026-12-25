@@ -22,6 +22,8 @@ import { formatClock, LiveSvgChart } from './TelemetryDock';
 interface VictoryModalProps {
   world: WorldState;
   buildState: PersistentBuildState;
+  /** Set when this is a replay, which offers no rematch or council */
+  onWatchAgain?: () => void;
   onTriggerProposal: (playerId: 0 | 1 | 2) => void;
   onResolveProposalNow: (proposalId: string) => void;
   onShipNextBuildAndPlay: () => void;
@@ -35,6 +37,7 @@ interface VictoryModalProps {
 export const VictoryModal: React.FC<VictoryModalProps> = ({
   world,
   buildState,
+  onWatchAgain,
   onTriggerProposal,
   onResolveProposalNow,
   onShipNextBuildAndPlay,
@@ -105,10 +108,11 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
         </div>
 
         {/* Benchmark Attribution Insights ("Why This Model Won") */}
-        <div className="bg-amber-500/8 border border-amber-500/30 rounded-xl p-4">
+        {/* For a scripted winner of a replay these would quote an unrelated catalog model */}
+        {(!onWatchAgain || winner.command) && <div className="bg-amber-500/8 border border-amber-500/30 rounded-xl p-4">
           <div className="text-xs font-semibold uppercase tracking-wider text-amber-300 flex items-center gap-1.5 mb-2">
             <Sparkles className="w-4 h-4" />
-            Benchmark Attribution Analysis
+            {onWatchAgain ? 'Why they won' : 'Benchmark Attribution Analysis'}
           </div>
           <ul className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs text-slate-200">
             {v.attributionInsights.map((ins, i) => (
@@ -120,7 +124,7 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
               </li>
             ))}
           </ul>
-        </div>
+        </div>}
 
         {/* Final Standings Table */}
         <div className="bg-slate-950/80 border border-slate-800 rounded-xl overflow-x-auto">
@@ -180,7 +184,8 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
                     {p.telemetry.decisionsMade}
                   </td>
                   <td className="text-right py-2.5 px-3 text-sky-300">
-                    ${p.telemetry.estimatedCostUsd.toFixed(3)}
+                    {/* The scripted bot's figures are simulated, so a replay leaves them out */}
+                    {onWatchAgain && !p.command ? '–' : `$${p.telemetry.estimatedCostUsd.toFixed(3)}`}
                   </td>
                 </tr>
               ))}
@@ -189,7 +194,7 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
         </div>
 
         {/* Post-Match Model Feature Council & Next-Build Voting */}
-        <div className="bg-slate-950/75 border border-amber-500/35 rounded-xl p-4 space-y-3">
+        {!onWatchAgain && <div className="bg-slate-950/75 border border-amber-500/35 rounded-xl p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <div className="text-xs font-semibold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
@@ -226,7 +231,7 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
               ))}
             </div>
           )}
-        </div>
+        </div>}
 
         {/* Final Timeline Charts */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -252,13 +257,13 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
 
         {/* Action Buttons */}
         <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-slate-800">
-          <button
+          {!onWatchAgain && <button
             onClick={onExportJson}
             className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 flex items-center gap-1.5 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5 text-amber-400" />
             Export Telemetry JSON
-          </button>
+          </button>}
 
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -266,16 +271,16 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
               className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 flex items-center gap-1.5 cursor-pointer"
             >
               <Sliders className="w-3.5 h-3.5" />
-              Configure Parameters
+              {onWatchAgain ? 'Back to Start Page' : 'Configure Parameters'}
             </button>
             <button
-              onClick={onRematchSameSeed}
+              onClick={onWatchAgain ?? onRematchSameSeed}
               className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-600 text-amber-200 flex items-center gap-1.5 cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              Replay Same Seed
+              {onWatchAgain ? 'Watch Again' : 'Replay Same Seed'}
             </button>
-            {buildState.queuedNextBuild.length > 0 ? (
+            {onWatchAgain ? null : buildState.queuedNextBuild.length > 0 ? (
               <button
                 onClick={onShipNextBuildAndPlay}
                 className="px-4 py-2 rounded-xl text-xs font-bold bg-gradient-to-r from-emerald-500 to-teal-400 text-slate-950 hover:brightness-110 flex items-center gap-1.5 cursor-pointer shadow-lg shadow-emerald-950/50"

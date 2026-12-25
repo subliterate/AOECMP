@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { CIVILIZATIONS } from '../data/civilizations';
 import { AGE_ROMAN, BUILDING_DEFS, UNIT_DEFS } from '../engine/constants';
+import { SimClock } from '../engine/simClock';
 import { BuildingEntity, UnitEntity, WorldState } from '../engine/types';
 import { getIsoWorldBounds, isoToWorld, worldToIso } from '../render/isoMath';
 import {
@@ -26,6 +27,7 @@ import { ProviderLogo } from './ProviderLogo';
 
 interface BattlefieldCanvasProps {
   worldRef: React.MutableRefObject<WorldState>;
+  simClock: SimClock;
   fogPerspective: 'god' | 0 | 1 | 2;
   onFogPerspectiveChange: (val: 'god' | 0 | 1 | 2) => void;
   autoDirector: boolean;
@@ -46,6 +48,7 @@ interface RenderItem {
 
 export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
   worldRef,
+  simClock,
   fogPerspective,
   onFogPerspectiveChange,
   autoDirector,
@@ -307,12 +310,13 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
 
       for (const u of world.units) {
         if (fogPerspective !== 'god' && u.ownerId !== fogPerspective && !isVisibleToSpec(u.x, u.y)) continue;
-        const p = worldToIso(u.x, u.y);
+        const pos = simClock.displayPos(u);
+        const p = worldToIso(pos.x, pos.y);
         if (!inView(p.ix, p.iy)) continue;
         const owner = world.players[u.ownerId];
         const isSel = selected?.kind === 'unit' && selected.id === u.id;
         renderItems.push({
-          depth: u.x + u.y,
+          depth: pos.x + pos.y,
           draw: (c) => drawIsoUnit(c, u, owner, p.ix, p.iy, nowSec, isSel, showAllHp),
         });
       }
@@ -327,7 +331,8 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
         if (fogPerspective !== 'god' && proj.ownerId !== fogPerspective && !isVisibleToSpec(proj.x, proj.y)) continue;
         const sIso = worldToIso(proj.startX, proj.startY);
         const tIso = worldToIso(proj.targetX, proj.targetY);
-        const curIso = worldToIso(proj.x, proj.y);
+        const pos = simClock.displayPos(proj);
+        const curIso = worldToIso(pos.x, pos.y);
         const arcHeight =
           proj.kind === 'trebuchet_shot'
             ? 85
@@ -602,7 +607,7 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
 
     rafId = requestAnimationFrame(render);
     return () => cancelAnimationFrame(rafId);
-  }, [worldRef, fogPerspective, autoDirector, showVectors, showTerritory, showAllHp, selected]);
+  }, [worldRef, simClock, fogPerspective, autoDirector, showVectors, showTerritory, showAllHp, selected]);
 
   // Pointer Pan / Click Selection (accurate inverse isometric hit testing!)
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {

@@ -1,3 +1,4 @@
+import { atan2, cos, hypot, sin } from './exactMath';
 import { CIVILIZATIONS } from '../data/civilizations';
 import { pushEvent, runAiDecisionCycle } from './aiController';
 import {
@@ -15,6 +16,7 @@ import {
   unitMatchesTarget,
 } from './council';
 import { isWaterAt } from './mapGen';
+import { EXECUTE_EVERY_TICKS, executeOrders } from './orderExecutor';
 import {
   BuildingEntity,
   PlayerState,
@@ -100,10 +102,10 @@ function spawnTrainedUnit(world: WorldState, player: PlayerState, building: Buil
     }
   }
 
-  const angle = Math.atan2(building.rallyPoint.y - building.y, building.rallyPoint.x - building.x);
+  const angle = atan2(building.rallyPoint.y - building.y, building.rallyPoint.x - building.x);
   const spawnDist = building.radius + 14;
-  const x = Math.max(30, Math.min(world.width - 30, building.x + Math.cos(angle) * spawnDist));
-  const y = Math.max(30, Math.min(world.height - 30, building.y + Math.sin(angle) * spawnDist));
+  const x = Math.max(30, Math.min(world.width - 30, building.x + cos(angle) * spawnDist));
+  const y = Math.max(30, Math.min(world.height - 30, building.y + sin(angle) * spawnDist));
 
   const unit: UnitEntity = {
     id: world.nextEntityId++,
@@ -146,7 +148,7 @@ function spawnTrainedUnit(world: WorldState, player: PlayerState, building: Buil
 function moveUnitToward(world: WorldState, u: UnitEntity, tx: number, ty: number, dt: number): boolean {
   const dx = tx - u.x;
   const dy = ty - u.y;
-  const dist = Math.hypot(dx, dy);
+  const dist = hypot(dx, dy);
   if (dist < 4) {
     u.vx = 0;
     u.vy = 0;
@@ -163,16 +165,16 @@ function moveUnitToward(world: WorldState, u: UnitEntity, tx: number, ty: number
     u.y = Math.max(20, Math.min(world.height - 20, ny));
   } else {
     // Steer gently around water toward bridges / center
-    const altAngle = Math.atan2(dy, dx) + 0.65;
-    const ax = u.x + Math.cos(altAngle) * step;
-    const ay = u.y + Math.sin(altAngle) * step;
+    const altAngle = atan2(dy, dx) + 0.65;
+    const ax = u.x + cos(altAngle) * step;
+    const ay = u.y + sin(altAngle) * step;
     if (!isWaterAt(world, ax, ay)) {
       u.x = Math.max(20, Math.min(world.width - 20, ax));
       u.y = Math.max(20, Math.min(world.height - 20, ay));
     } else {
-      const altAngle2 = Math.atan2(dy, dx) - 0.65;
-      const bx = u.x + Math.cos(altAngle2) * step;
-      const by = u.y + Math.sin(altAngle2) * step;
+      const altAngle2 = atan2(dy, dx) - 0.65;
+      const bx = u.x + cos(altAngle2) * step;
+      const by = u.y + sin(altAngle2) * step;
       if (!isWaterAt(world, bx, by)) {
         u.x = Math.max(20, Math.min(world.width - 20, bx));
         u.y = Math.max(20, Math.min(world.height - 20, by));
@@ -189,7 +191,7 @@ function findNearestDropOff(world: WorldState, playerId: number, x: number, y: n
     if (b.ownerId !== playerId || !b.complete) continue;
     const dropFor = BUILDING_DEFS[b.type].dropOffFor;
     if (!dropFor || !dropFor.includes(rType)) continue;
-    const d = Math.hypot(b.x - x, b.y - y);
+    const d = hypot(b.x - x, b.y - y);
     if (d < bestDist) {
       bestDist = d;
       best = b;
@@ -278,7 +280,7 @@ function dealDamageToUnit(world: WorldState, attackerOwnerId: 0 | 1 | 2, target:
         });
         for (const nearby of world.units) {
           if (nearby.ownerId === target.ownerId || nearby.hp <= 0) continue;
-          if (Math.hypot(nearby.x - target.x, nearby.y - target.y) <= 52) {
+          if (hypot(nearby.x - target.x, nearby.y - target.y) <= 52) {
             nearby.hp -= Math.max(2, eff.value - nearby.armor);
             nearby.lastDamagedAt = world.timeSec;
           }
@@ -429,7 +431,9 @@ function updateFogGrids(world: WorldState): void {
 
     // Long-context / multimodal models gain slightly wider effective sight awareness
     const dynGlobal = getGlobalDynamicModifiers(world.config.activeFeatures);
-    const visionMult = (0.92 + (player.model.rtsProfile.mapVision / 100) * 0.28) * dynGlobal.sightMult;
+    // Order-driven players get no benchmark-derived bonus: only their orders may set them apart
+    const traitSight = player.command ? 1 : 0.92 + (player.model.rtsProfile.mapVision / 100) * 0.28;
+    const visionMult = traitSight * dynGlobal.sightMult;
 
     const reveal = (wx: number, wy: number, sight: number) => {
       const r = sight * visionMult;
@@ -518,6 +522,15 @@ function updateScoresAndPop(world: WorldState): void {
 }
 
 function buildAttributionInsights(world: WorldState, winner: PlayerState): string[] {
+  if (winner.command) {
+    // Report only what happened; the catalog traits played no part in this result
+    const t = winner.telemetry;
+    return [
+      `Gathered ${Math.round(getResourceBagTotal(t.totalGathered)).toLocaleString()} resources and reached ${AGE_NAMES[winner.age]}.`,
+      `${t.unitsKilled} kills, ${t.unitsLost} losses, ${t.buildingsRazed} buildings razed.`,
+      `${t.decisionsMade} replies, ${t.avgLatencyMs}ms average latency, ${t.tokensUsed.toLocaleString()} tokens, $${t.estimatedCostUsd.toFixed(3)}.`,
+    ];
+  }
   const insights: string[] = [];
   const others = world.players.filter((p) => p.id !== winner.id);
   const avgOtherGathered =
@@ -746,16 +759,22 @@ function checkVictoryConditions(world: WorldState, dt: number): VictoryResult | 
   return null;
 }
 
-export function stepSimulation(world: WorldState, dt: number): void {
+/** Game seconds per tick. Changing this changes match outcomes, so results only compare at equal values. */
+export const SIM_DT = 0.05;
+
+/** Advance the match by exactly one tick. Takes no time step, so callers cannot affect the outcome. */
+export function stepSimulation(world: WorldState): void {
   if (world.victory) return;
 
-  const clampedDt = Math.min(0.15, Math.max(0.01, dt));
-  world.timeSec += clampedDt;
   world.tickCount += 1;
+  world.timeSec = world.tickCount * SIM_DT;
 
   // 1. Run AI Decision Cycles when each model's benchmarked decision cadence triggers
   for (const player of world.players) {
-    if (player.alive && world.timeSec >= player.nextDecisionAt) {
+    if (!player.alive) continue;
+    if (player.command) {
+      if (world.tickCount % EXECUTE_EVERY_TICKS === 0) executeOrders(world, player, player.command);
+    } else if (world.timeSec >= player.nextDecisionAt) {
       runAiDecisionCycle(world, player);
     }
   }
@@ -771,21 +790,21 @@ export function stepSimulation(world: WorldState, dt: number): void {
     for (const rKey of ['food', 'wood', 'gold', 'stone'] as ResourceType[]) {
       const trick = dynGlobal.passiveTrickles[rKey];
       if (trick > 0) {
-        const gain = trick * clampedDt;
+        const gain = trick * SIM_DT;
         player.resources[rKey] += gain;
         player.telemetry.totalGathered[rKey] += gain;
       }
     }
 
     if (player.relicsHeld > 0) {
-      const goldGain = player.relicsHeld * 1.15 * dynGlobal.relicGoldMult * clampedDt;
+      const goldGain = player.relicsHeld * 1.15 * dynGlobal.relicGoldMult * SIM_DT;
       player.resources.gold += goldGain;
       player.telemetry.totalGathered.gold += goldGain;
       player.telemetry.relicGoldGenerated += goldGain;
     }
 
     if (player.advancingToAge !== null) {
-      player.ageAdvanceProgress += clampedDt;
+      player.ageAdvanceProgress += SIM_DT;
       if (player.ageAdvanceProgress >= player.ageAdvanceTotal) {
         const newAge = player.advancingToAge;
         player.age = newAge;
@@ -830,12 +849,12 @@ export function stepSimulation(world: WorldState, dt: number): void {
 
     // Dynamic Voted Feature: Building Regeneration / Auto-Repair
     if (bMod.autoRepairPerSec > 0 && b.hp < b.maxHp) {
-      b.hp = Math.min(b.maxHp, b.hp + bMod.autoRepairPerSec * clampedDt);
+      b.hp = Math.min(b.maxHp, b.hp + bMod.autoRepairPerSec * SIM_DT);
     }
 
     if (b.queue.length > 0 && owner.popUsed < owner.popCap) {
       const current = b.queue[0];
-      current.progress += clampedDt;
+      current.progress += SIM_DT;
       if (current.progress >= current.totalTime) {
         b.queue.shift();
         spawnTrainedUnit(world, owner, b, current.unitType);
@@ -848,7 +867,7 @@ export function stepSimulation(world: WorldState, dt: number): void {
     const effRate = bMod.weaponOverride ? bMod.weaponOverride.rate : def.attackRate;
 
     if (effAttack && effRangeBase && effRate) {
-      b.attackCooldown -= clampedDt;
+      b.attackCooldown -= SIM_DT;
       if (b.attackCooldown <= 0) {
         const civMod = CIVILIZATIONS[owner.resolvedCiv].modifiers;
         const techRange =
@@ -860,7 +879,7 @@ export function stepSimulation(world: WorldState, dt: number): void {
         let minDist = effRange;
         for (const u of world.units) {
           if (u.ownerId === b.ownerId || u.hp <= 0) continue;
-          const d = Math.hypot(u.x - b.x, u.y - b.y);
+          const d = hypot(u.x - b.x, u.y - b.y);
           if (d < minDist) {
             minDist = d;
             target = u;
@@ -907,7 +926,7 @@ export function stepSimulation(world: WorldState, dt: number): void {
     if (u.hp <= 0) continue;
     const owner = world.players[u.ownerId];
     const def = UNIT_DEFS[u.type];
-    u.attackCooldown = Math.max(0, u.attackCooldown - clampedDt);
+    u.attackCooldown = Math.max(0, u.attackCooldown - SIM_DT);
 
     // Sample idle villagers for Eco Discipline telemetry
     if (u.type === 'villager' && world.tickCount % 20 === 0) {
@@ -923,12 +942,12 @@ export function stepSimulation(world: WorldState, dt: number): void {
           u.state = 'idle';
           u.targetBuildingId = null;
         } else {
-          const dist = Math.hypot(b.x - u.x, b.y - u.y);
+          const dist = hypot(b.x - u.x, b.y - u.y);
           if (dist > b.radius + 14) {
-            moveUnitToward(world, u, b.x, b.y, clampedDt);
+            moveUnitToward(world, u, b.x, b.y, SIM_DT);
           } else {
             const bDef = BUILDING_DEFS[b.type];
-            const progressGain = clampedDt / bDef.buildTime;
+            const progressGain = SIM_DT / bDef.buildTime;
             b.buildProgress = Math.min(1, b.buildProgress + progressGain);
             b.hp = Math.min(b.maxHp, b.hp + b.maxHp * progressGain * 0.9);
             if (b.buildProgress >= 1) {
@@ -952,9 +971,9 @@ export function stepSimulation(world: WorldState, dt: number): void {
             u.targetNodeId = null;
           }
         } else {
-          const dist = Math.hypot(node.x - u.x, node.y - u.y);
+          const dist = hypot(node.x - u.x, node.y - u.y);
           if (dist > node.radius + 14) {
-            moveUnitToward(world, u, node.x, node.y, clampedDt);
+            moveUnitToward(world, u, node.x, node.y, SIM_DT);
           } else {
             const civMod = CIVILIZATIONS[owner.resolvedCiv].modifiers;
             let rate = 11.5 * (civMod.gatherRateMult ?? 1);
@@ -962,10 +981,11 @@ export function stepSimulation(world: WorldState, dt: number): void {
             if (node.type === 'food' && owner.researchedTechs.includes('horse_collar')) rate *= 1.2;
             if ((node.type === 'gold' || node.type === 'stone') && owner.researchedTechs.includes('gold_mining')) rate *= 1.18;
             // Subtle Eco Discipline efficiency scaling + Dynamic Economy Mods
-            rate *= (0.92 + (owner.model.rtsProfile.ecoDiscipline / 100) * 0.14) * dynGlobal.gatherRateMult;
+            const traitGather = owner.command ? 1 : 0.92 + (owner.model.rtsProfile.ecoDiscipline / 100) * 0.14;
+            rate *= traitGather * dynGlobal.gatherRateMult;
 
             const cap = Math.round((owner.researchedTechs.includes('wheelbarrow') ? 22 : 17) * dynGlobal.carryCapMult);
-            const amount = Math.min(node.amount, rate * clampedDt, cap - u.carryAmount);
+            const amount = Math.min(node.amount, rate * SIM_DT, cap - u.carryAmount);
             node.amount -= amount;
             u.carryType = node.type;
             u.carryAmount += amount;
@@ -984,9 +1004,9 @@ export function stepSimulation(world: WorldState, dt: number): void {
           u.state = 'idle';
           continue;
         }
-        const dist = Math.hypot(dropOff.x - u.x, dropOff.y - u.y);
+        const dist = hypot(dropOff.x - u.x, dropOff.y - u.y);
         if (dist > dropOff.radius + 15) {
-          moveUnitToward(world, u, dropOff.x, dropOff.y, clampedDt);
+          moveUnitToward(world, u, dropOff.x, dropOff.y, SIM_DT);
         } else {
           owner.resources[rType] += u.carryAmount;
           owner.telemetry.totalGathered[rType] += u.carryAmount;
@@ -1003,7 +1023,7 @@ export function stepSimulation(world: WorldState, dt: number): void {
       }
 
       if (u.state === 'moving' && u.targetPos) {
-        if (moveUnitToward(world, u, u.targetPos.x, u.targetPos.y, clampedDt)) {
+        if (moveUnitToward(world, u, u.targetPos.x, u.targetPos.y, SIM_DT)) {
           u.state = 'idle';
           u.targetPos = null;
         }
@@ -1024,9 +1044,9 @@ export function stepSimulation(world: WorldState, dt: number): void {
         ) ?? world.buildings.find((b) => b.ownerId === u.ownerId && b.type === 'monastery' && b.complete);
 
         if (mon) {
-          const dist = Math.hypot(mon.x - u.x, mon.y - u.y);
+          const dist = hypot(mon.x - u.x, mon.y - u.y);
           if (dist > mon.radius + 14) {
-            moveUnitToward(world, u, mon.x, mon.y, clampedDt);
+            moveUnitToward(world, u, mon.x, mon.y, SIM_DT);
           } else if (relic) {
             relic.carrierUnitId = null;
             relic.garrisonBuildingId = mon.id;
@@ -1069,9 +1089,9 @@ export function stepSimulation(world: WorldState, dt: number): void {
           u.targetRelicId = null;
           u.state = 'idle';
         } else {
-          const dist = Math.hypot(relic.x - u.x, relic.y - u.y);
+          const dist = hypot(relic.x - u.x, relic.y - u.y);
           if (dist > 16) {
-            moveUnitToward(world, u, relic.x, relic.y, clampedDt);
+            moveUnitToward(world, u, relic.x, relic.y, SIM_DT);
           } else {
             relic.carrierUnitId = u.id;
             u.carryingRelicId = relic.id;
@@ -1087,7 +1107,7 @@ export function stepSimulation(world: WorldState, dt: number): void {
       let bestDist = u.range + 65;
       for (const ally of world.units) {
         if (ally.ownerId !== u.ownerId || ally.id === u.id || ally.hp <= 0 || ally.hp >= ally.maxHp) continue;
-        const d = Math.hypot(ally.x - u.x, ally.y - u.y);
+        const d = hypot(ally.x - u.x, ally.y - u.y);
         if (d < bestDist) {
           bestDist = d;
           healTarget = ally;
@@ -1095,13 +1115,13 @@ export function stepSimulation(world: WorldState, dt: number): void {
       }
       if (healTarget) {
         if (bestDist > u.range) {
-          moveUnitToward(world, u, healTarget.x, healTarget.y, clampedDt);
+          moveUnitToward(world, u, healTarget.x, healTarget.y, SIM_DT);
         } else if (u.attackCooldown <= 0) {
           u.attackCooldown = u.attackRate;
           if (dynGlobal.aoeMonkRadius > 0) {
             for (const ally of world.units) {
               if (ally.ownerId !== u.ownerId || ally.hp <= 0 || ally.hp >= ally.maxHp) continue;
-              if (Math.hypot(ally.x - healTarget.x, ally.y - healTarget.y) <= dynGlobal.aoeMonkRadius) {
+              if (hypot(ally.x - healTarget.x, ally.y - healTarget.y) <= dynGlobal.aoeMonkRadius) {
                 ally.hp = Math.min(ally.maxHp, ally.hp + 15);
               }
             }
@@ -1130,7 +1150,7 @@ export function stepSimulation(world: WorldState, dt: number): void {
           }
         }
       } else if (u.targetPos) {
-        if (moveUnitToward(world, u, u.targetPos.x, u.targetPos.y, clampedDt)) {
+        if (moveUnitToward(world, u, u.targetPos.x, u.targetPos.y, SIM_DT)) {
           u.state = 'idle';
           u.targetPos = null;
         }
@@ -1153,7 +1173,7 @@ export function stepSimulation(world: WorldState, dt: number): void {
       let minUnitDist = aggroRange;
       for (const enemy of world.units) {
         if (enemy.ownerId === u.ownerId || enemy.hp <= 0) continue;
-        const d = Math.hypot(enemy.x - u.x, enemy.y - u.y);
+        const d = hypot(enemy.x - u.x, enemy.y - u.y);
         if (d < minUnitDist) {
           minUnitDist = d;
           targetUnit = enemy;
@@ -1165,7 +1185,7 @@ export function stepSimulation(world: WorldState, dt: number): void {
       let minBldDist = aggroRange + 40;
       for (const b of world.buildings) {
         if (b.ownerId === u.ownerId || b.hp <= 0) continue;
-        const d = Math.hypot(b.x - u.x, b.y - u.y) - b.radius;
+        const d = hypot(b.x - u.x, b.y - u.y) - b.radius;
         if (d < minBldDist) {
           minBldDist = d;
           targetBuilding = b;
@@ -1175,9 +1195,9 @@ export function stepSimulation(world: WorldState, dt: number): void {
 
     if (targetUnit) {
       u.state = 'attacking';
-      const dist = Math.hypot(targetUnit.x - u.x, targetUnit.y - u.y);
+      const dist = hypot(targetUnit.x - u.x, targetUnit.y - u.y);
       if (dist > u.range) {
-        moveUnitToward(world, u, targetUnit.x, targetUnit.y, clampedDt);
+        moveUnitToward(world, u, targetUnit.x, targetUnit.y, SIM_DT);
       } else if (u.attackCooldown <= 0) {
         u.attackCooldown = u.attackRate;
         const targetClass = UNIT_DEFS[targetUnit.type].unitClass;
@@ -1221,9 +1241,9 @@ export function stepSimulation(world: WorldState, dt: number): void {
       }
     } else if (targetBuilding) {
       u.state = 'attacking';
-      const dist = Math.hypot(targetBuilding.x - u.x, targetBuilding.y - u.y) - targetBuilding.radius;
+      const dist = hypot(targetBuilding.x - u.x, targetBuilding.y - u.y) - targetBuilding.radius;
       if (dist > u.range) {
-        moveUnitToward(world, u, targetBuilding.x, targetBuilding.y, clampedDt);
+        moveUnitToward(world, u, targetBuilding.x, targetBuilding.y, SIM_DT);
       } else if (u.attackCooldown <= 0) {
         u.attackCooldown = u.attackRate;
         const bonus = Math.round((def.bonusVs?.building ?? 0) * dynGlobal.counterBonusMult);
@@ -1258,7 +1278,7 @@ export function stepSimulation(world: WorldState, dt: number): void {
         }
       }
     } else if (u.targetPos) {
-      const reached = moveUnitToward(world, u, u.targetPos.x, u.targetPos.y, clampedDt);
+      const reached = moveUnitToward(world, u, u.targetPos.x, u.targetPos.y, SIM_DT);
       if (reached) {
         u.state = 'idle';
         u.targetPos = null;
@@ -1295,7 +1315,7 @@ export function stepSimulation(world: WorldState, dt: number): void {
   // 6. Update Projectiles & Splash Impacts
   for (let i = world.projectiles.length - 1; i >= 0; i--) {
     const proj = world.projectiles[i];
-    proj.progress += clampedDt / proj.duration;
+    proj.progress += SIM_DT / proj.duration;
     proj.x = proj.startX + (proj.targetX - proj.startX) * Math.min(1, proj.progress);
     proj.y = proj.startY + (proj.targetY - proj.startY) * Math.min(1, proj.progress);
 
@@ -1304,7 +1324,7 @@ export function stepSimulation(world: WorldState, dt: number): void {
         // Area splash damage (Mangonel / Trebuchet)
         for (const u of world.units) {
           if (u.ownerId === proj.ownerId || u.hp <= 0) continue;
-          const d = Math.hypot(u.x - proj.targetX, u.y - proj.targetY);
+          const d = hypot(u.x - proj.targetX, u.y - proj.targetY);
           if (d <= proj.splashRadius) {
             dealDamageToUnit(world, proj.ownerId, u, proj.damage * (1 - (d / proj.splashRadius) * 0.45));
           }
@@ -1340,7 +1360,7 @@ export function stepSimulation(world: WorldState, dt: number): void {
   world.resourceNodes = world.resourceNodes.filter((n) => n.amount > 0.5);
 
   for (let i = world.effects.length - 1; i >= 0; i--) {
-    world.effects[i].age += clampedDt;
+    world.effects[i].age += SIM_DT;
     if (world.effects[i].age >= world.effects[i].maxAge) {
       world.effects.splice(i, 1);
     }
@@ -1398,7 +1418,7 @@ export function stepSimulation(world: WorldState, dt: number): void {
   }
 
   // 9. Check Victory Conditions
-  const victory = checkVictoryConditions(world, clampedDt);
+  const victory = checkVictoryConditions(world, SIM_DT);
   if (victory) {
     updateScoresAndPop(world);
     world.victory = victory;

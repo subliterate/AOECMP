@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+/// <reference types="vite/client" />
+import { atan2, cos, hypot, sin } from './exactMath';
+import { describe, expect, it, vi } from 'vitest';
 import { getModelsByProvider, MODEL_CATALOG } from '../data/models';
 import { COMPETITION_PRESETS, createDefaultConfig } from '../data/presets';
 import { isoToWorld, worldToIso } from '../render/isoMath';
@@ -11,7 +13,17 @@ import {
   synthesizeRandomFeature,
 } from './council';
 import { createWorld } from './mapGen';
-import { stepSimulation } from './simulation';
+import { SimClock } from './simClock';
+import { SIM_DT, stepSimulation } from './simulation';
+import { WorldState } from './types';
+
+// These tests play out minutes of game time, which can exceed the 5s default on a busy machine
+vi.setConfig({ testTimeout: 30_000 });
+
+function runFor(world: WorldState, seconds: number): void {
+  const ticks = Math.round(seconds / SIM_DT);
+  for (let i = 0; i < ticks && !world.victory; i++) stepSimulation(world);
+}
 
 describe('AOECMP Frontier Model Catalog & Isometric Math', () => {
   it('provides full frontier lab model rosters across Gemini, Anthropic, and OpenAI', () => {
@@ -83,10 +95,7 @@ describe('AOECMP RTS Simulation Engine', () => {
     cfg.slots[2].modelId = 'claude-fable-5-2';
 
     const world = createWorld(cfg);
-    for (let i = 0; i < 1800; i++) {
-      stepSimulation(world, 0.1);
-      if (world.victory) break;
-    }
+    runFor(world, 180);
 
     expect(world.players[0].telemetry.decisionsMade).toBeGreaterThan(
       world.players[1].telemetry.decisionsMade
@@ -124,10 +133,7 @@ describe('AOECMP RTS Simulation Engine', () => {
     };
 
     const world = createWorld(cfg);
-    for (let i = 0; i < 1250; i++) {
-      stepSimulation(world, 0.1);
-      if (world.victory) break;
-    }
+    runFor(world, 125);
 
     expect(world.victory).not.toBeNull();
     expect(world.victory?.reason).toBe('time_limit');
@@ -154,10 +160,7 @@ describe('AOECMP RTS Simulation Engine', () => {
     };
 
     const world = createWorld(cfg);
-    for (let i = 0; i < 3000; i++) {
-      stepSimulation(world, 0.1);
-      if (world.victory) break;
-    }
+    runFor(world, 300);
 
     expect(world.victory).not.toBeNull();
     expect(world.victory?.reason).toBe('resource_target');
@@ -166,10 +169,7 @@ describe('AOECMP RTS Simulation Engine', () => {
   it('supports all competition presets and map types without crashing', () => {
     for (const preset of COMPETITION_PRESETS) {
       const world = createWorld(preset.config);
-      for (let i = 0; i < 600; i++) {
-        stepSimulation(world, 0.1);
-        if (world.victory) break;
-      }
+      runFor(world, 60);
       expect(world.timeSec).toBeGreaterThan(10);
       expect(world.players.some((p) => p.score > 0)).toBe(true);
     }
@@ -245,11 +245,69 @@ describe('Unconstrained Random Feature Council & Next-Build Evolution', () => {
     expect(upgradedScoutSpeed).toBeGreaterThan(baseScoutSpeed * 1.35);
 
     // Simulate past 90s so an autonomous random proposal triggers and resolves
-    for (let i = 0; i < 950; i++) {
-      stepSimulation(upgradedWorld, 0.1);
-      if (upgradedWorld.victory) break;
-    }
+    runFor(upgradedWorld, 95);
     expect(upgradedWorld.councilProposals.length).toBeGreaterThanOrEqual(1);
     expect(upgradedWorld.councilProposals[0].votes.length).toBe(3);
+  });
+});
+
+describe('Fixed timestep', () => {
+  // Council pitches use Math.random and never affect the running match, so they are left out
+  const snapshot = (w: WorldState) =>
+    JSON.stringify([w.tickCount, w.players, w.units, w.buildings, w.resourceNodes, w.relics, w.projectiles, w.timeline, w.victory]);
+
+  it('computes the same match at any frame rate or playback speed', () => {
+    const TICKS = 2400; // 2 game minutes, long enough for combat
+    const reference = createWorld(createDefaultConfig());
+    for (let i = 0; i < TICKS; i++) stepSimulation(reference);
+    expect(reference.players.some((p) => p.telemetry.damageDealt > 0)).toBe(true);
+    const expected = snapshot(reference);
+
+    const frameTimes: [string, (frame: number) => number][] = [
+      ['60 fps at 1x', () => 1 / 60],
+      ['144 fps at 2x', () => 2 / 144],
+      ['uneven frames, changing speed', (f) => (0.004 + ((f * 7919) % 71) / 1000) * [0.5, 4, 16][f % 3]],
+    ];
+    for (const [label, frameTime] of frameTimes) {
+      const world = createWorld(createDefaultConfig());
+      const clock = new SimClock();
+      for (let f = 0; world.tickCount < TICKS; f++) {
+        // Never overshoot, so every run is compared at the same tick
+        clock.advance(world, Math.min(frameTime(f), (TICKS - world.tickCount) * SIM_DT));
+      }
+      expect(world.tickCount, label).toBe(TICKS);
+      expect(snapshot(world) === expected, label).toBe(true);
+    }
+  });
+
+  it('slows down rather than changing the tick size when a frame falls behind', () => {
+    const world = createWorld(createDefaultConfig());
+    const clock = new SimClock();
+    const ticks = clock.advance(world, 60);
+    expect(ticks).toBeLessThan(60 / SIM_DT);
+    expect(world.timeSec).toBeCloseTo(ticks * SIM_DT, 9);
+    expect(clock.advance(world, 0)).toBe(0);
+  });
+});
+
+describe('Exact maths', () => {
+  it('agrees with the built-in functions to within rounding', () => {
+    for (let i = -4000; i <= 4000; i++) {
+      const a = i * 0.0137;
+      const b = ((i * 7919) % 1001) - 500;
+      expect(Math.abs(sin(a) - Math.sin(a))).toBeLessThan(1e-14);
+      expect(Math.abs(cos(a) - Math.cos(a))).toBeLessThan(1e-14);
+      expect(Math.abs(atan2(a, b) - Math.atan2(a, b))).toBeLessThan(1e-14);
+      expect(Math.abs(hypot(a, b) - Math.hypot(a, b))).toBeLessThan(1e-12);
+    }
+    expect([atan2(0, 0), atan2(0, -1), atan2(1, 0), atan2(-1, 0)]).toEqual([0, Math.PI, Math.PI / 2, -Math.PI / 2]);
+  });
+
+  it('is used by every game rule, so replays match in any browser', () => {
+    const sources = import.meta.glob('./*.ts', { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
+    for (const [file, text] of Object.entries(sources)) {
+      if (file.endsWith('.test.ts') || file === './exactMath.ts') continue;
+      expect(text.match(/Math\.(sin|cos|tan|atan2?|asin|acos|hypot|pow|exp|log\w*|cbrt)\(/), file).toBeNull();
+    }
   });
 });
