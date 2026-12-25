@@ -71,6 +71,10 @@ npm run dev
 
 Open <http://localhost:5173> and choose the match under **Watch a saved match**. You can pause, change speed, jump to any moment and read each model's notes. Watching is free.
 
+### 7. Analyze all matches
+
+On the same page, choose **Analyze all matches**, or open <http://localhost:5173/#analysis>. See [Analysis](#analysis) below.
+
 `npm run dev` also makes the page reachable from other devices on your network. To prevent that, use `npx vite` instead.
 
 ## Benchmark options
@@ -103,6 +107,22 @@ npm run bench -- --players anthropic/claude-haiku-5.5,openai/gpt-6-luna,google/g
 - Use a multiple of 3 for `--games`. Each group of three shares a map, and every model plays each starting position once.
 - A few matches are not enough to rank models. Play many, on several maps.
 - Reply time counts in the game, so a busy computer or slow connection can affect results.
+
+## Analysis
+
+The analysis page works out statistics over every saved match, to show which models win and why. It opens with written findings, each marked with how strong its evidence is. The rest is interactive: filter by players and map, click a model to highlight it everywhere, click any mark to watch that match, and switch any chart to a table.
+
+| Section | Questions it answers | Methods |
+|---|---|---|
+| Who wins | Who is best, and could it be luck? | Wilson intervals, exact binomial tests, Plackett-Luce ratings with bootstrap ranges, permutation test of starting positions |
+| Match flow | When do players pull apart, and when is it decided? | Medians with quartiles, Kaplan-Meier survival, permutation log-rank test |
+| Why | Which behaviour goes with winning, also within a single model? | Within-match rank correlations, paired permutation tests, effect sizes, false discovery correction, leave-one-out winner prediction, variance shares |
+| Playing style | How does each model play? | Principal components, orders over time, army mix, attack targets |
+| Thinking | How do speed, failures and cost compare? | Reply time distributions, host comparison, cost per win |
+
+The first visit replays each match in the browser to measure it, which takes a second or two per match. The measurements are then kept in the browser. No model is called.
+
+Matches that were stopped early, or that the current version of the game no longer replays exactly, are left out, and the page says so.
 
 ## How it works
 
@@ -149,7 +169,8 @@ npm run preview    # serve the build
 |---|---|
 | `src/engine/` | Game rules, map generation, scripted bot, and how orders are carried out |
 | `src/bench/` | OpenRouter client, prompt, spending cap, match runner and replays |
-| `src/components/`, `src/render/` | Web page and map drawing |
+| `src/analysis/` | Measuring saved matches, statistics and written findings |
+| `src/components/`, `src/render/` | Web pages, charts and map drawing |
 | `src/data/` | Civilizations, presets, and the model catalog used by demo matches |
 
 Game rules must give the same result on every computer, or replays break. In `src/engine/`, use the functions in `exactMath.ts` instead of `Math.sin`, `Math.cos`, `Math.atan2` and `Math.hypot`.

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   BarChart3,
@@ -55,6 +55,9 @@ import {
   WorldState,
 } from './engine/types';
 
+// Loaded on demand, so the start page stays light
+const AnalysisPage = lazy(() => import('./components/analysis/AnalysisPage'));
+
 const SPEED_OPTIONS = [0.5, 1, 2, 4, 8, 16];
 
 const STANCE_BADGE: Record<string, string> = {
@@ -69,7 +72,7 @@ const STANCE_BADGE: Record<string, string> = {
 };
 
 export const App: React.FC = () => {
-  const [view, setView] = useState<'setup' | 'arena'>('setup');
+  const [view, setView] = useState<'setup' | 'arena' | 'analysis'>(() => (window.location.hash === '#analysis' ? 'analysis' : 'setup'));
   const [buildState, setBuildState] = useState<PersistentBuildState>(() => loadBuildState());
   const [config, setConfig] = useState<CompetitionConfig>(() => {
     const b = loadBuildState();
@@ -150,10 +153,23 @@ export const App: React.FC = () => {
 
   const handleWatch = (match: SavedMatch) => {
     startReplay(new Replay(match)); // Throws on a damaged file, before anything else changes
+    // A history entry of its own, so the browser's Back button returns to the analysis
+    if (window.location.hash === '#analysis') window.history.pushState(null, '', window.location.pathname);
     setSpeed(4);
     setDrawerTab('thoughts');
     setDrawerOpen(true);
   };
+
+  // The analysis has its own address, so it can be bookmarked and reached with Back
+  useEffect(() => {
+    const onNavigate = () => {
+      setRunning(false);
+      setView(window.location.hash === '#analysis' ? 'analysis' : 'setup');
+      window.scrollTo(0, 0);
+    };
+    window.addEventListener('popstate', onNavigate);
+    return () => window.removeEventListener('popstate', onNavigate);
+  }, []);
 
   const handleSeek = (tick: number) => {
     setShowVictoryModal(false);
@@ -455,6 +471,14 @@ export const App: React.FC = () => {
     rafId = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(rafId);
   }, [view, running, speed, replay, seekTick, simClock, syncResolvedProposalsToBuild]);
+
+  if (view === 'analysis') {
+    return (
+      <Suspense fallback={<p className="py-20 text-center text-sm text-slate-300">Loading the analysis</p>}>
+        <AnalysisPage onWatch={handleWatch} />
+      </Suspense>
+    );
+  }
 
   if (view === 'setup') {
     return (

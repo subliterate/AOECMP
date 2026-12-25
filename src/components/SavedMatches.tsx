@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Film, FolderOpen, Play } from 'lucide-react';
+import { ChartScatter, Film, FolderOpen, Play } from 'lucide-react';
 import { parseSavedMatch, SavedMatch, SavedMatchSummary } from '../bench/replay';
 import { formatClock } from './TelemetryDock';
 
@@ -60,6 +60,14 @@ export const SavedMatches: React.FC<SavedMatchesProps> = ({ onWatch }) => {
               Matches played with <code className="text-amber-200">npm run bench</code>. Watching is free: no model is called.
             </p>
           </div>
+          <div className="flex flex-wrap gap-2">
+          <a
+            href="#analysis"
+            className="px-3.5 py-2 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 flex items-center gap-1.5"
+          >
+            <ChartScatter className="w-3.5 h-3.5" />
+            Analyze all matches
+          </a>
           <button
             onClick={() => fileInputRef.current?.click()}
             className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 flex items-center gap-1.5 cursor-pointer"
@@ -67,6 +75,7 @@ export const SavedMatches: React.FC<SavedMatchesProps> = ({ onWatch }) => {
             <FolderOpen className="w-3.5 h-3.5 text-amber-400" />
             Open a file
           </button>
+          </div>
           <input
             ref={fileInputRef}
             type="file"
