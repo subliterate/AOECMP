@@ -158,3 +158,7 @@ Game rules must give the same result on every computer, or replays break. In `sr
 
 - On the River Crossings map, units can get stuck or be pushed into water. The benchmark always plays on Arabia, so it isn't affected.
 - The third starting position may have a slight advantage. Rotating positions with `--games 3` evens this out.
+
+## License
+
+[MIT](LICENSE)
