@@ -10,6 +10,7 @@
     "preview": "vite preview --host 0.0.0.0",
     "test": "vitest run",
     "bench": "vite-node src/bench/cli.ts --",
+    "chains": "vite-node src/bench/cli.ts -- --inspect",
     "test:watch": "vitest"
   },
   "dependencies": {

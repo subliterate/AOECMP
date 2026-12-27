@@ -2,7 +2,8 @@ import { pushEvent } from '../engine/aiController';
 import { createWorld } from '../engine/mapGen';
 import { applyOrders } from '../engine/orders';
 import { SIM_DT, stepSimulation } from '../engine/simulation';
-import { CompetitionConfig, OrderLogEntry, WorldState } from '../engine/types';
+import { CompetitionConfig, OrderLogEntry, VictoryResult, WorldState } from '../engine/types';
+import type { CallRecord } from './openrouter';
 
 /** The parts of a bench-results file needed to watch it again. */
 export interface SavedMatch {
@@ -17,6 +18,17 @@ export interface SavedMatch {
   ticks: number;
   config: CompetitionConfig;
   orderLog: OrderLogEntry[];
+  calls?: CallRecord[];
+  victory?: VictoryResult | null;
+  settings?: {
+    effort?: string;
+    maxTokens?: number;
+    every?: number;
+    minutes?: number;
+    maxUsd?: number;
+    games?: number;
+    parallel?: number;
+  };
 }
 
 /** One line of the saved match list */
@@ -52,9 +64,11 @@ export function parseSavedMatch(text: string): SavedMatch {
   return m as SavedMatch;
 }
 
+export type ReplayMatch = Pick<SavedMatch, 'config' | 'orderLog' | 'ticks'> & Partial<SavedMatch>;
+
 /** Re-runs a saved match from its config and orders. No model is called. */
 export class Replay {
-  constructor(readonly match: Pick<SavedMatch, 'config' | 'orderLog' | 'ticks'> & Partial<SavedMatch>) {}
+  constructor(readonly match: ReplayMatch) {}
 
   start(): WorldState {
     const world = createWorld(structuredClone(this.match.config));

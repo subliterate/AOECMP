@@ -6,8 +6,9 @@ There are two ways to use it:
 
 | Command | What it does | Needs an API key |
 |---|---|---|
-| `npm run bench` | Plays matches between **real models** in the terminal and saves them | Yes |
-| `npm run dev` | Opens the web page, to **watch saved matches** or play demo matches | No |
+| `npm run bench` | Plays matches between **real models** in the terminal and saves them (including full CoT) | Yes |
+| `npm run chains` | Prints or exports each turn's **Question → Reasoning (CoT) → Decision** chain | No |
+| `npm run dev` | Opens the web page, to **watch saved matches** (with CoT inspector) or play demo matches | No |
 
 > The **Launch** button on the web page plays demo matches between scripted bots. The model names there only change the bots' settings, and no model is called. For real results, use `npm run bench`.
 
@@ -69,7 +70,7 @@ npm run bench -- --players anthropic/claude-haiku-5.5,openai/gpt-6-luna,google/g
 npm run dev
 ```
 
-Open <http://localhost:5173> and choose the match under **Watch a saved match**. You can pause, change speed, jump to any moment and read each model's notes. Watching is free.
+Open <http://localhost:5173> and choose the match under **Watch a saved match**. The **CoT Chains** inspector opens alongside the battlefield so you can pause, change speed, toggle each empire's fog of war, jump to the exact moment each question was asked or when its orders took effect, and read every turn's **1. Question** (observed state & prompt) → **2. Reasoning** (full Chain of Thought & scratchpad note) → **3. Decision** (order diff, standing orders, rejections & blocks). Watching is free.
 
 ### 7. Analyze all matches
 
@@ -83,7 +84,7 @@ Keep the `--` after `bench`, or npm takes the options for itself.
 
 | Option | Meaning | Default |
 |---|---|---|
-| `--players a,b,c` | Three players: OpenRouter model ids, `baseline` or `bot` | required |
+| `--players a,b,c` | Three players: OpenRouter model ids, `baseline` or `bot` | required unless `--by` is used |
 | `--max-usd` | Spending cap for all matches of the command together | `2` |
 | `--games` | Matches to play, rotating starting positions | `1` |
 | `--parallel` | Matches to play at the same time, at most one per processor core | `1` |
@@ -93,10 +94,56 @@ Keep the `--` after `bench`, or npm takes the options for itself.
 | `--max-tokens` | Output limit per reply, including reasoning | `4000` |
 | `--civ` | Civilization for all players: `britons`, `franks`, `mongols`, `byzantines`, `chinese` or `teutons` | `britons` |
 | `--seed` | Map seed; the same text gives the same map | `BENCH` |
+| `--chains` | Print full Question → Reasoning (CoT) → Decision chains after each match | off |
+| `--inspect` | Inspect Question → Reasoning → Decision chains from saved matches (`latest`, `all`, or file) | |
+| `--format` | Chain output format: `text`, `markdown` (`md`), `json`, or `jsonl` | `text` |
+| `--chains-out` | Write formatted decision chains to a file on disk (alias `--out`) | |
 | `--dry-run` | Check models and show prices, without paid calls | off |
-| `--help` | List the options | |
+| `--help` | Full guide to match, chain-inspection, and model-grouping options | |
 
 Two free scripted players are included: `baseline` gives simple orders through the same interface as the models, and `bot` is the web page's scripted bot.
+
+### Inspecting Chain-of-Thought & Decision Chains in the CLI
+
+Every benchmark call captures the model's verbatim game-state observation (**Question**), full Chain-of-Thought trace and structured reasoning blocks (**Reasoning**), and validated order diff, rejections, and in-game execution blocks (**Decision**). You can print them live after a match with `--chains`, or inspect and export saved matches at any time with `npm run chains`:
+
+```bash
+# View full Question -> Reasoning (CoT) -> Decision chains from the latest saved match
+npm run chains
+
+# Filter to one player/model, specific turns, or include verbatim Observation JSON prompts
+npm run chains -- latest --player 1 --turn 1..5 --full-question
+
+# Diagnose only turns with token cutoffs, retries, or rejected orders across all saved matches
+npm run chains -- all --problems --format markdown --out problem-turns.md
+
+# Export structured JSONL (one decision chain per line) for Python / pandas / jq analysis
+npm run chains -- all --format jsonl --out chains.jsonl
+
+# Play a match and print all decision chains immediately when it finishes
+npm run bench -- --players anthropic/claude-haiku-5.5,openai/gpt-6-luna,google/gemini-4-hydrogen --chains
+```
+
+### Grouping comparable models automatically
+
+Instead of picking three model ids by hand, pass `--by` with any combination of characteristics (`cost`, `price-in`, `price-out`, `size`, `active`, `context`, `max-output`, `released`, `knowledge`, Artificial Analysis indices such as `intelligence` and `coding-agent`, Design Arena Elo and leaderboard rank `arena`, `arena-rank`, `arena-<category>`, `arena-<category>-rank`, or categories such as `provider`, `open-weight`, `reasoning`, `modality`, `tokenizer`). Nothing is assumed: only the characteristics you name are used, and once a group of three is decided its model ids automatically become `--players`.
+
+```bash
+# List every live OpenRouter characteristic, its model coverage and value range
+npm run bench -- --characteristics
+
+# Pick 3 models from different labs with similar cost, size and Design Arena rank (free price check)
+npm run bench -- --by cost:2,size:1,arena-rank:1 --differ provider --dry-run
+
+# Sweep all 2^k - 1 subsets (add --top 3 for 3 trios per subset, or --tiers for non-overlapping tiers)
+npm run bench -- --by cost,size,intelligence --every-combination --top 3
+npm run bench -- --by cost,size,intelligence --every-combination --pick 7.2 --dry-run
+
+# Partition budget models into disjoint tiers of 3 and play 3 rotated games with tier #2
+npm run bench -- --by cost,intelligence --where "cost<=0.02" --tiers --pick 2 --games 3
+```
+
+When two or three models in a chosen group are similar (within `--tolerance`, default `0.05`, or sharing a category) on `--tie-at` (default `2`) or more characteristics, an algorithmic cascade (`--tie-method`, default `cascade`: `--tiebreak` keys -> weighted Borda count across `--by` -> Euclidean distance to the group's centroid -> deterministic seeded FNV-1a hash) decides their exact seat positions in `--players` and prints which step decided each pair. Run `npm run bench -- --help` for the complete reference.
 
 ### Comparing models fairly
 
@@ -140,7 +187,7 @@ Matches that were stopped early, or that the current version of the game no long
 
 ### Saved matches
 
-Each match is saved as a `.json` file in `bench-results/`, which git ignores. It holds the settings, final standings, every order, and each call's raw reply, tokens, cost and latency. It doesn't contain your API key. The web page replays the match from the saved orders, and warns you if the game has changed since and the replay ends differently.
+Each match is saved as a `.json` file in `bench-results/`, which git ignores. It holds the settings, final standings, every order, and each call's verbatim observation (question), full Chain-of-Thought reasoning trace, structured reasoning blocks, raw reply, tokens, cost and latency. It doesn't contain your API key. The web page replays the match from the saved orders, reconstructs observations for older match files saved before CoT capture, and warns you if the game has changed since and the replay ends differently.
 
 ## Troubleshooting
 
@@ -168,7 +215,7 @@ npm run preview    # serve the build
 | Folder | Contents |
 |---|---|
 | `src/engine/` | Game rules, map generation, scripted bot, and how orders are carried out |
-| `src/bench/` | OpenRouter client, prompt, spending cap, match runner and replays |
+| `src/bench/` | OpenRouter client, combinatorial model grouper, prompt, spending cap, match runner and replays |
 | `src/analysis/` | Measuring saved matches, statistics and written findings |
 | `src/components/`, `src/render/` | Web pages, charts and map drawing |
 | `src/data/` | Civilizations, presets, and the model catalog used by demo matches |

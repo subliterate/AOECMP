@@ -3,6 +3,7 @@ import {
   Award,
   Download,
   Eye,
+  GitCommitHorizontal,
   Lightbulb,
   RefreshCw,
   Rocket,
@@ -31,6 +32,7 @@ interface VictoryModalProps {
   onRematchNewSeed: () => void;
   onBackToSetup: () => void;
   onInspectMap: () => void;
+  onInspectChains?: () => void;
   onExportJson: () => void;
 }
 
@@ -45,6 +47,7 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
   onRematchNewSeed,
   onBackToSetup,
   onInspectMap,
+  onInspectChains,
   onExportJson,
 }) => {
   if (!world.victory) return null;
@@ -98,13 +101,24 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
             </div>
           </div>
 
-          <button
-            onClick={onInspectMap}
-            className="px-3 py-2 rounded-lg text-xs font-medium bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 flex items-center gap-1.5 shrink-0 self-start sm:self-center cursor-pointer"
-          >
-            <Eye className="w-3.5 h-3.5" />
-            Inspect Map
-          </button>
+          <div className="flex items-center gap-2 shrink-0 self-start sm:self-center">
+            {onInspectChains && (
+              <button
+                onClick={onInspectChains}
+                className="px-3 py-2 rounded-lg text-xs font-semibold bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/60 text-amber-100 flex items-center gap-1.5 cursor-pointer"
+              >
+                <GitCommitHorizontal className="w-3.5 h-3.5 text-amber-300" />
+                Inspect CoT Chains
+              </button>
+            )}
+            <button
+              onClick={onInspectMap}
+              className="px-3 py-2 rounded-lg text-xs font-medium bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 flex items-center gap-1.5 cursor-pointer"
+            >
+              <Eye className="w-3.5 h-3.5" />
+              Inspect Map
+            </button>
+          </div>
         </div>
 
         {/* Benchmark Attribution Insights ("Why This Model Won") */}

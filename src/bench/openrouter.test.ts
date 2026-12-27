@@ -69,15 +69,88 @@ describe('OpenRouter player', () => {
     expect(body).toMatchObject({
       model: 'lab/model',
       max_tokens: 2000,
-      reasoning: { effort: 'low' },
+      reasoning: { effort: 'low', exclude: false },
       response_format: { type: 'json_schema', json_schema: { strict: true } },
       provider: { require_parameters: true },
     });
     expect(body.provider.max_price.completion).toBeCloseTo(7.5);
     expect(reply).toMatchObject({ inputTokens: 3000, outputTokens: 200, costUsd: 0.004 });
     expect(t.budget.spentUsd).toBeCloseTo(0.004);
-    expect(t.calls[0]).toMatchObject({ provider: 'Lab', servedModel: 'lab/model-v1', reasoningTokens: 50, problem: null });
+    expect(t.calls[0]).toMatchObject({
+      provider: 'Lab',
+      servedModel: 'lab/model-v1',
+      reasoningTokens: 50,
+      attempt: 1,
+      retried: false,
+      observation: obs,
+      problem: null,
+    });
     expect(JSON.stringify(t.calls)).not.toContain(KEY);
+  });
+
+  it('captures full Chain-of-Thought across reasoning, reasoning_details blocks, and token-limit cutoffs', async () => {
+    const obs = observation();
+    const t = setup([
+      // 1. Standard reasoning string + structured summary/text/encrypted blocks
+      () =>
+        new Response(
+          JSON.stringify({
+            model: 'lab/model-v1',
+            provider: 'Lab',
+            choices: [
+              {
+                message: {
+                  content: fullOrders(obs),
+                  reasoning: 'Step 1: Check food and wood. Step 2: Queue barracks before advancing to Feudal Age.',
+                  reasoning_details: [
+                    { type: 'reasoning.summary', summary: 'Prioritizing barracks for Feudal transition.' },
+                    {
+                      type: 'reasoning.text',
+                      text: 'Step 1: Check food and wood. Step 2: Queue barracks before advancing to Feudal Age.',
+                    },
+                    { type: 'reasoning.encrypted', data: 'ENCRYPTED_PROVIDER_BLOB_123456', format: 'openai-responses-v1' },
+                  ],
+                },
+                finish_reason: 'stop',
+              },
+            ],
+            usage: { prompt_tokens: 2800, completion_tokens: 450, completion_tokens_details: { reasoning_tokens: 310 }, cost: 0.005 },
+          })
+        ),
+      // 2. Cut-off reply (finish_reason = length, empty content) still preserves full CoT trace
+      () =>
+        new Response(
+          JSON.stringify({
+            model: 'lab/model-v1',
+            provider: 'Lab',
+            choices: [
+              {
+                message: {
+                  content: '',
+                  reasoning: 'Deliberating between archer rush and fast castle... still calculating villager gather ratios at token limit',
+                },
+                finish_reason: 'length',
+              },
+            ],
+            usage: { prompt_tokens: 2900, completion_tokens: 2000, completion_tokens_details: { reasoning_tokens: 2000 }, cost: 0.012 },
+          })
+        ),
+    ]);
+
+    await t.policy(obs, { tick: 20 });
+    expect(t.calls[0].askedTick).toBe(20);
+    expect(t.calls[0].reasoning).toContain('Prioritizing barracks for Feudal transition.');
+    expect(t.calls[0].reasoning).toContain('Step 1: Check food and wood.');
+    expect(t.calls[0].reasoningBlocks).toEqual([
+      { type: 'summary', text: 'Prioritizing barracks for Feudal transition.' },
+      { type: 'text', text: 'Step 1: Check food and wood. Step 2: Queue barracks before advancing to Feudal Age.' },
+      { type: 'encrypted', chars: 30, format: 'openai-responses-v1' },
+    ]);
+
+    await t.policy(obs, { tick: 320 });
+    expect(t.calls[1].askedTick).toBe(320);
+    expect(t.calls[1].problem).toContain('used all 2000 tokens before answering');
+    expect(t.calls[1].reasoning).toContain('still calculating villager gather ratios at token limit');
   });
 
   it('offers a schema whose complete reply passes validation untouched', () => {
@@ -99,6 +172,11 @@ describe('OpenRouter player', () => {
     expect((await t.policy(observation())).orders).toBe('{}');
     expect(t.slept).toEqual([7000, 4000]);
     expect(t.calls).toHaveLength(3);
+    expect(t.calls.map((c) => ({ attempt: c.attempt, retried: c.retried }))).toEqual([
+      { attempt: 1, retried: true },
+      { attempt: 2, retried: true },
+      { attempt: 3, retried: false },
+    ]);
   });
 
   it('stops at once on a key or credit problem', async () => {

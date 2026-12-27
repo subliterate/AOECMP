@@ -1,24 +1,38 @@
-import React, { useState } from 'react';
+import React, { lazy, Suspense, useState } from 'react';
 import {
   Activity,
   BarChart3,
   Brain,
   Cpu,
+  GitCommitHorizontal,
   MapPin,
+  Maximize2,
+  Minimize2,
   Swords,
   Vote,
 } from 'lucide-react';
+import { ReplayMatch } from '../bench/replay';
 import { getResourceBagTotal } from '../engine/constants';
+import { SIM_DT } from '../engine/simulation';
 import { FeedEvent, PersistentBuildState, TimelinePoint, WorldState } from '../engine/types';
 import { CouncilPanel } from './CouncilPanel';
 import { ProviderLogo } from './ProviderLogo';
 import { RadarChart } from './RadarChart';
+
+const DecisionChainPanel = lazy(() => import('./DecisionChainPanel'));
 
 interface TelemetryDockProps {
   world: WorldState;
   buildState: PersistentBuildState;
   /** Watching a saved match: hides the council and the catalog's benchmark figures */
   isReplay?: boolean;
+  replayMatch?: ReplayMatch | null;
+  currentTick?: number;
+  fogPerspective?: 'god' | 0 | 1 | 2;
+  onFogPerspectiveChange?: (val: 'god' | 0 | 1 | 2) => void;
+  onSeekTick?: (tick: number) => void;
+  drawerWide?: boolean;
+  onToggleWide?: () => void;
   activeTab?: DockTab;
   onTabChange?: (t: DockTab) => void;
   onJumpToCoords: (x: number, y: number) => void;
@@ -27,7 +41,7 @@ interface TelemetryDockProps {
   onShipNextBuild: () => void;
 }
 
-export type DockTab = 'charts' | 'thoughts' | 'matrix' | 'council';
+export type DockTab = 'chains' | 'charts' | 'thoughts' | 'matrix' | 'council';
 type MetricKey =
   | 'scores'
   | 'armyValues'
@@ -199,6 +213,13 @@ export const TelemetryDock: React.FC<TelemetryDockProps> = ({
   world,
   buildState,
   isReplay = false,
+  replayMatch = null,
+  currentTick,
+  fogPerspective = 'god',
+  onFogPerspectiveChange,
+  onSeekTick,
+  drawerWide = false,
+  onToggleWide,
   activeTab,
   onTabChange,
   onJumpToCoords,
@@ -214,6 +235,11 @@ export const TelemetryDock: React.FC<TelemetryDockProps> = ({
   };
   const [primaryMetric, setPrimaryMetric] = useState<MetricKey>('scores');
   const [feedFilter, setFeedFilter] = useState<'all' | 'thoughts' | 'events'>('all');
+  const [selectedTurnRequest, setSelectedTurnRequest] = useState<{
+    playerId: number;
+    tick: number;
+    seq: number;
+  } | null>(null);
   const activeDebates = world.councilProposals.filter((p) => p.status === 'deliberating').length;
   const queuedCount = buildState.queuedNextBuild.length;
 
@@ -237,42 +263,74 @@ export const TelemetryDock: React.FC<TelemetryDockProps> = ({
     })
     .slice(0, 60);
 
+  const visibleTabs = [
+    ...(isReplay && replayMatch
+      ? [{ id: 'chains' as const, label: 'CoT Chains', icon: GitCommitHorizontal, badge: 0 }]
+      : []),
+    { id: 'charts' as const, label: 'Charts', icon: BarChart3, badge: 0 },
+    { id: 'thoughts' as const, label: 'Stream', icon: Brain, badge: 0 },
+    { id: 'council' as const, label: 'Council', icon: Vote, badge: activeDebates + queuedCount },
+    { id: 'matrix' as const, label: 'H2H', icon: Cpu, badge: 0 },
+  ].filter((t) => !isReplay || t.id !== 'council');
+
   return (
     <div className="imperial-panel rounded-xl flex flex-col h-full min-h-[480px] overflow-hidden">
       {/* Dock Tab Bar */}
-      <div className={`grid ${isReplay ? 'grid-cols-3' : 'grid-cols-4'} border-b border-slate-800 bg-slate-950/60 p-1 gap-1 shrink-0`}>
-        {[
-          { id: 'charts' as const, label: 'Charts', icon: BarChart3, badge: 0 },
-          { id: 'thoughts' as const, label: 'Stream', icon: Brain, badge: 0 },
-          { id: 'council' as const, label: 'Council', icon: Vote, badge: activeDebates + queuedCount },
-          { id: 'matrix' as const, label: 'H2H', icon: Cpu, badge: 0 },
-        ].filter((t) => !isReplay || t.id !== 'council').map((t) => {
-          const Icon = t.icon;
-          const active = tab === t.id;
-          return (
-            <button
-              key={t.id}
-              onClick={() => setTab(t.id)}
-              className={`py-2 px-1.5 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1 transition cursor-pointer relative ${
-                active
-                  ? 'bg-amber-500/20 text-amber-200 border border-amber-400/45'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900 border border-transparent'
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5" />
-              <span>{t.label}</span>
-              {t.badge > 0 && (
-                <span className="px-1 py-0.2 rounded-full bg-emerald-400 text-slate-950 text-[9px] font-bold leading-none">
-                  {t.badge}
-                </span>
-              )}
-            </button>
-          );
-        })}
+      <div className="flex items-center border-b border-slate-800 bg-slate-950/60 p-1 gap-1 shrink-0">
+        <div
+          className="grid flex-1 gap-1"
+          style={{ gridTemplateColumns: `repeat(${visibleTabs.length}, minmax(0, 1fr))` }}
+        >
+          {visibleTabs.map((t) => {
+            const Icon = t.icon;
+            const active = tab === t.id;
+            return (
+              <button
+                key={t.id}
+                onClick={() => setTab(t.id)}
+                className={`py-2 px-1.5 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1 transition cursor-pointer relative ${
+                  active
+                    ? 'bg-amber-500/20 text-amber-200 border border-amber-400/45'
+                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900 border border-transparent'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{t.label}</span>
+                {t.badge > 0 && (
+                  <span className="px-1 py-0.2 rounded-full bg-emerald-400 text-slate-950 text-[9px] font-bold leading-none">
+                    {t.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+        {onToggleWide && (
+          <button
+            onClick={onToggleWide}
+            title={drawerWide ? 'Switch to compact sidebar width' : 'Expand drawer for wide Chain-of-Thought reading'}
+            className="p-2 rounded-lg text-slate-300 hover:text-amber-200 hover:bg-slate-900 border border-slate-800 cursor-pointer shrink-0"
+          >
+            {drawerWide ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+          </button>
+        )}
       </div>
 
       {/* Tab Body */}
       <div className="flex-1 overflow-y-auto p-3 space-y-3">
+        {tab === 'chains' && isReplay && replayMatch && (
+          <Suspense fallback={<p className="py-8 text-center text-xs text-slate-400">Loading decision chains...</p>}>
+            <DecisionChainPanel
+              match={replayMatch}
+              world={world}
+              currentTick={currentTick ?? world.tickCount}
+              fogPerspective={fogPerspective}
+              onFogPerspectiveChange={(val) => onFogPerspectiveChange?.(val)}
+              onSeekTick={(t) => onSeekTick?.(t)}
+              selectedTurnRequest={selectedTurnRequest}
+            />
+          </Suspense>
+        )}
         {tab === 'charts' && (
           <>
             {/* Metric Selector Pills */}
@@ -391,16 +449,24 @@ export const TelemetryDock: React.FC<TelemetryDockProps> = ({
               {filteredEvents.map((ev) => {
                 const p = ev.playerId !== null ? world.players[ev.playerId] : null;
                 const borderCol = p ? p.config.teamColor : '#eab308';
+                const canInspectChain = isReplay && replayMatch && ev.kind === 'ai_thought' && ev.playerId !== null;
                 return (
                   <div
                     key={ev.id}
                     onClick={() => {
-                      if (ev.x !== undefined && ev.y !== undefined) {
+                      if (canInspectChain && ev.playerId !== null) {
+                        setSelectedTurnRequest((prev) => ({
+                          playerId: ev.playerId!,
+                          tick: Math.round(ev.timeSec / SIM_DT),
+                          seq: (prev?.seq ?? 0) + 1,
+                        }));
+                        setTab('chains');
+                      } else if (ev.x !== undefined && ev.y !== undefined) {
                         onJumpToCoords(ev.x, ev.y);
                       }
                     }}
                     className={`bg-slate-950/85 border border-slate-800 rounded-lg p-2.5 text-xs transition ${
-                      ev.x !== undefined ? 'cursor-pointer hover:border-amber-500/45' : ''
+                      ev.x !== undefined || canInspectChain ? 'cursor-pointer hover:border-amber-500/45' : ''
                     }`}
                     style={{ borderLeft: `3px solid ${borderCol}` }}
                   >
@@ -415,10 +481,15 @@ export const TelemetryDock: React.FC<TelemetryDockProps> = ({
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-400 leading-snug">{ev.detail}</p>
-                    {(ev.latencyMs !== undefined || ev.tokens !== undefined) && (!isReplay || p?.command) && (
-                      <div className="mt-1 flex items-center gap-2 text-[10px] font-mono-num text-slate-500">
-                        {ev.latencyMs !== undefined && <span>{isReplay ? 'Reply' : 'TTFT'} {ev.latencyMs}ms</span>}
-                        {ev.tokens !== undefined && <span>• {ev.tokens.toLocaleString()} tok</span>}
+                    {(ev.latencyMs !== undefined || ev.tokens !== undefined || canInspectChain) && (!isReplay || p?.command) && (
+                      <div className="mt-1 flex items-center justify-between gap-2 text-[10px] font-mono-num text-slate-500">
+                        <div className="flex items-center gap-2">
+                          {ev.latencyMs !== undefined && <span>{isReplay ? 'Reply' : 'TTFT'} {ev.latencyMs}ms</span>}
+                          {ev.tokens !== undefined && <span>• {ev.tokens.toLocaleString()} tok</span>}
+                        </div>
+                        {canInspectChain && (
+                          <span className="text-amber-300 font-sans font-semibold">Inspect CoT Chain →</span>
+                        )}
                       </div>
                     )}
                   </div>

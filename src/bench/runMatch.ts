@@ -8,7 +8,7 @@ export interface PolicyReply extends ReplyUsage {
   /** Untrusted: an object or JSON text straight from the model */
   orders: unknown;
 }
-export type Policy = (obs: Observation) => PolicyReply | Promise<PolicyReply>;
+export type Policy = (obs: Observation, meta?: { tick: number }) => PolicyReply | Promise<PolicyReply>;
 /** One per slot; null leaves the slot to the original scripted bot */
 export type Policies = [Policy | null, Policy | null, Policy | null];
 
@@ -62,7 +62,7 @@ export async function runMatch(
       // All observations are taken first, so no player gains from being asked last
       const requests = asking.map((id) => ({ id, obs: buildObservation(world, id) }));
       // Wait for every reply even if one fails, so no paid call is left running unrecorded
-      const settled = await Promise.allSettled(requests.map(async ({ id, obs }) => policies[id]!(obs)));
+      const settled = await Promise.allSettled(requests.map(async ({ id, obs }) => policies[id]!(obs, { tick: now })));
       const replies = settled.map((s) => {
         if (s.status === 'fulfilled') return s.value;
         throw new MatchAborted(s.reason instanceof Error ? s.reason.message : String(s.reason), world);

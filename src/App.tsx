@@ -6,6 +6,7 @@ import {
   Crown,
   Download,
   GitBranch,
+  GitCommitHorizontal,
   Maximize,
   Minimize,
   Pause,
@@ -97,6 +98,7 @@ export const App: React.FC = () => {
   const [autoDirector, setAutoDirector] = useState(true);
   const [soundEnabled, setSoundEnabled] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerWide, setDrawerWide] = useState(false);
   const [drawerTab, setDrawerTab] = useState<DockTab>('charts');
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showVictoryModal, setShowVictoryModal] = useState(false);
@@ -120,6 +122,8 @@ export const App: React.FC = () => {
       setConfig(syncedCfg);
       setReplay(null);
       setSeekTick(null);
+      setDrawerWide(false);
+      setDrawerTab((prev) => (prev === 'chains' ? 'charts' : prev));
       const fresh = createWorld(syncedCfg);
       worldRef.current = fresh;
       simClock.reset();
@@ -155,8 +159,9 @@ export const App: React.FC = () => {
     startReplay(new Replay(match)); // Throws on a damaged file, before anything else changes
     // A history entry of its own, so the browser's Back button returns to the analysis
     if (window.location.hash === '#analysis') window.history.pushState(null, '', window.location.pathname);
-    setSpeed(4);
-    setDrawerTab('thoughts');
+    setSpeed(2);
+    setDrawerTab('chains');
+    setDrawerWide(true);
     setDrawerOpen(true);
   };
 
@@ -360,13 +365,16 @@ export const App: React.FC = () => {
         handleJumpToCoords(w.width * 0.5, w.height * 0.5, 0.95);
       } else if (key === 't') {
         setDrawerOpen((o) => !o);
+      } else if (key === 'c' && replay) {
+        setDrawerTab('chains');
+        setDrawerOpen((o) => (drawerTab === 'chains' ? !o : true));
       } else if (key === 'f') {
         void handleToggleFullscreen();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [view, handlePlayPause, handleFocusPlayer, handleJumpToCoords, handleToggleFullscreen]);
+  }, [view, replay, drawerTab, handlePlayPause, handleFocusPlayer, handleJumpToCoords, handleToggleFullscreen]);
 
   const handleExportJson = () => {
     const w = worldRef.current;
@@ -681,11 +689,34 @@ export const App: React.FC = () => {
             )}
           </button>}
 
+          {replay && (
+            <button
+              onClick={() => {
+                if (drawerOpen && drawerTab === 'chains') {
+                  setDrawerOpen(false);
+                } else {
+                  setDrawerTab('chains');
+                  setDrawerWide(true);
+                  setDrawerOpen(true);
+                }
+              }}
+              title="Toggle Question -> Reasoning (CoT) -> Decision Chains Inspector (C)"
+              className={`px-2.5 py-1 rounded-md text-xs font-semibold border flex items-center gap-1.5 cursor-pointer transition ${
+                drawerOpen && drawerTab === 'chains'
+                  ? 'bg-amber-500/25 border-amber-400/70 text-amber-100'
+                  : 'bg-slate-900 border-slate-700 text-slate-200 hover:border-amber-500/40'
+              }`}
+            >
+              <GitCommitHorizontal className="w-3.5 h-3.5 text-amber-400" />
+              <span className="hidden sm:inline">CoT Chains</span>
+            </button>
+          )}
+
           <button
             onClick={() => setDrawerOpen((o) => !o)}
             title="Toggle Live Charts, AI Stream & H2H Telemetry Drawer (T)"
             className={`px-2.5 py-1 rounded-md text-xs font-semibold border flex items-center gap-1.5 cursor-pointer transition ${
-              drawerOpen
+              drawerOpen && drawerTab !== 'chains'
                 ? 'bg-amber-500/25 border-amber-400/60 text-amber-100'
                 : 'bg-slate-900 border-slate-700 text-slate-200 hover:border-amber-500/40'
             }`}
@@ -783,12 +814,13 @@ export const App: React.FC = () => {
           onToggleAutoDirector={() => setAutoDirector((d) => !d)}
           focusRequest={focusRequest}
           drawerOpen={drawerOpen}
+          drawerWide={drawerWide}
         />
 
         {/* Classic AoE II Floating Top-Right 3-Empire Live Scoreboard Overlay */}
         <div
           className={`absolute top-3 z-20 flex flex-col gap-1.5 w-[295px] transition-all duration-300 ${
-            drawerOpen ? 'right-[440px]' : 'right-3'
+            drawerOpen ? (drawerWide ? 'right-[698px] max-xl:left-3 max-xl:right-auto' : 'right-[442px]') : 'right-3'
           }`}
         >
           {rankedPlayers.map((p, rankIdx) => {
@@ -893,16 +925,18 @@ export const App: React.FC = () => {
           </div>
         )}
 
-        {/* Collapsible Right-Side Real-Time Telemetry & Charts Glass Drawer */}
+        {/* Collapsible Right-Side Real-Time Telemetry & CoT Chains Glass Drawer */}
         <div
-          className={`absolute top-2 bottom-2 right-2 w-[392px] max-w-[92vw] z-25 transition-transform duration-300 ${
-            drawerOpen ? 'translate-x-0' : 'translate-x-[420px] pointer-events-none'
+          className={`absolute top-2 bottom-2 right-2 ${
+            drawerWide ? 'w-[648px]' : 'w-[392px]'
+          } max-w-[94vw] z-25 transition-all duration-300 ${
+            drawerOpen ? 'translate-x-0' : 'translate-x-[calc(100%+24px)] pointer-events-none'
           }`}
         >
           <div className="relative h-full shadow-2xl">
             <button
               onClick={() => setDrawerOpen(false)}
-              title="Hide Live Stats Drawer (T)"
+              title="Hide Drawer (T)"
               className="absolute -left-8 top-2 p-1.5 rounded-l-lg bg-slate-950/90 border border-r-0 border-amber-500/35 text-amber-300 hover:text-white cursor-pointer"
             >
               <X className="w-4 h-4" />
@@ -911,6 +945,13 @@ export const App: React.FC = () => {
               world={world}
               buildState={buildState}
               isReplay={replay !== null}
+              replayMatch={replay?.match ?? null}
+              currentTick={seekTick ?? world.tickCount}
+              fogPerspective={fogPerspective}
+              onFogPerspectiveChange={setFogPerspective}
+              onSeekTick={handleSeek}
+              drawerWide={drawerWide}
+              onToggleWide={() => setDrawerWide((w) => !w)}
               activeTab={drawerTab}
               onTabChange={setDrawerTab}
               onJumpToCoords={(x, y) => handleJumpToCoords(x, y, 1.35)}
@@ -938,6 +979,16 @@ export const App: React.FC = () => {
             setView('setup');
           }}
           onInspectMap={() => setShowVictoryModal(false)}
+          onInspectChains={
+            replay
+              ? () => {
+                  setShowVictoryModal(false);
+                  setDrawerTab('chains');
+                  setDrawerWide(true);
+                  setDrawerOpen(true);
+                }
+              : undefined
+          }
           onExportJson={handleExportJson}
         />
       )}

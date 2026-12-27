@@ -34,6 +34,7 @@ interface BattlefieldCanvasProps {
   onToggleAutoDirector: () => void;
   focusRequest: { x: number; y: number; zoom?: number; seq: number } | null;
   drawerOpen: boolean;
+  drawerWide?: boolean;
 }
 
 interface SelectedInfo {
@@ -55,6 +56,7 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
   onToggleAutoDirector,
   focusRequest,
   drawerOpen,
+  drawerWide = false,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -993,7 +995,7 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
       {/* Bottom-Right Ornate Diamond Isometric Minimap (shifts cleanly when Telemetry Drawer is open!) */}
       <div
         className={`absolute bottom-3 z-10 transition-all duration-300 ${
-          drawerOpen ? 'right-[440px]' : 'right-3'
+          drawerOpen ? (drawerWide ? 'right-[698px] max-xl:right-3' : 'right-[442px]') : 'right-3'
         }`}
       >
         <div className="imperial-panel rounded-xl p-1.5 border-amber-500/50 shadow-2xl bg-slate-950/90 backdrop-blur-md">
