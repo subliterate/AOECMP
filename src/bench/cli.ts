@@ -4,7 +4,14 @@ import { CIVILIZATIONS } from '../data/civilizations';
 import { createDefaultConfig } from '../data/presets';
 import { CivId, CompetitionConfig } from '../engine/types';
 import { Budget } from './budget';
-import { inspectSavedMatchFiles, renderMatchChains, resolveInspectFiles, writeChainsOutput } from './chainCli';
+import {
+  inspectSavedMatchFiles,
+  renderMatchChains,
+  resolveInspectFiles,
+  shouldWriteHtmlDirectory,
+  writeChainsOutput,
+  writeHtmlPagesOutput,
+} from './chainCli';
 import { planBenchCli } from './cliPlan';
 import { playInProcess, runPool } from './matchProcess';
 import type { MatchResult } from './matchWorker';
@@ -40,7 +47,23 @@ function writeIndex(): void {
       try {
         const m = parseSavedMatch(readFileSync(join('bench-results', file), 'utf8'));
         const { savedAt, players, winner, aborted, spentUsd } = m;
-        return [{ file, savedAt, players, winner, aborted, spentUsd, seconds: m.ticks * m.simDt }];
+        const calls = m.calls ?? [];
+        const cotTurns = calls.filter((c) => typeof c.reasoning === 'string' && c.reasoning.trim().length > 0).length;
+        const reasoningTokens = calls.reduce((s, c) => s + (c.reasoningTokens ?? 0), 0);
+        return [
+          {
+            file,
+            savedAt,
+            players,
+            winner,
+            aborted,
+            spentUsd,
+            seconds: m.ticks * m.simDt,
+            cotTurns,
+            totalCalls: calls.length,
+            reasoningTokens,
+          },
+        ];
       } catch {
         return []; // Not a match this version can replay
       }
@@ -52,10 +75,16 @@ async function main(): Promise<void> {
   const plan = await planBenchCli(process.argv.slice(2), () => fetchModelList(), (ids, effort) => fetchModels(ids, effort));
   if (plan.kind === 'chains') {
     const files = resolveInspectFiles(plan.target);
+    if (shouldWriteHtmlDirectory(plan.chainOptions)) {
+      const res = writeHtmlPagesOutput(files, plan.chainOptions);
+      console.log(`Wrote index page: ${res.indexPath}`);
+      console.log(`Wrote ${res.pagePaths.length} separate full-page HTML match report${res.pagePaths.length === 1 ? '' : 's'} in ${res.outDir}`);
+      return;
+    }
     const rendered = inspectSavedMatchFiles(files, plan.chainOptions);
     if (plan.chainOptions.outPath) {
       writeChainsOutput(plan.chainOptions.outPath, rendered);
-      console.log(`Wrote ${files.length} match chain report${files.length === 1 ? '' : 's'} to ${plan.chainOptions.outPath}`);
+      console.log(`Wrote ${files.length} match chain report${files.length === 1 ? '' : 's'} (${plan.chainOptions.format}) to ${plan.chainOptions.outPath}`);
     } else {
       console.log(rendered);
     }
@@ -132,7 +161,7 @@ async function main(): Promise<void> {
     console.log(aborted ? `NO RESULT: ${aborted}` : `Winner: ${winner ?? 'none'} (${victory?.reason ?? 'time ran out'}) after ${Math.round(ticks * simDt)}s of game time`);
     console.table(result.standings.map((s) => ({ ...s, costUsd: s.costUsd.toFixed(4) })));
     console.log(`Spent $${result.spentUsd.toFixed(4)}. Saved ${file}`);
-    if (chainOptions?.enabled && !chainOptions.outPath) {
+    if (chainOptions?.enabled && !chainOptions.outPath && chainOptions.format !== 'html-pages') {
       const { rendered } = renderMatchChains(savedMatch, chainOptions, basename(file));
       console.log(`\n${rendered}\n`);
     } else if (!chainOptions?.enabled) {
@@ -149,10 +178,15 @@ async function main(): Promise<void> {
 
   await runPool(Array.from({ length: games }, (_, i) => i), parallel, playGame);
 
-  if (chainOptions?.outPath && savedFiles.length > 0) {
-    const combined = inspectSavedMatchFiles(savedFiles.sort(), chainOptions);
-    writeChainsOutput(chainOptions.outPath, combined);
-    console.log(`Wrote decision chains (${chainOptions.format}) to ${chainOptions.outPath}`);
+  if (chainOptions && (chainOptions.outPath || chainOptions.format === 'html-pages') && savedFiles.length > 0) {
+    if (shouldWriteHtmlDirectory(chainOptions)) {
+      const res = writeHtmlPagesOutput(savedFiles.sort(), chainOptions);
+      console.log(`Wrote index page (${res.indexPath}) and ${res.pagePaths.length} separate full-page HTML report(s) in ${res.outDir}`);
+    } else if (chainOptions.outPath) {
+      const combined = inspectSavedMatchFiles(savedFiles.sort(), chainOptions);
+      writeChainsOutput(chainOptions.outPath, combined);
+      console.log(`Wrote decision chains (${chainOptions.format}) to ${chainOptions.outPath}`);
+    }
   }
 
   console.log(`\n${finished} of ${games} matches finished. Spent $${budget.spentUsd.toFixed(4)} of $${maxUsd.toFixed(2)}.`);

@@ -31,6 +31,7 @@ interface TelemetryDockProps {
   fogPerspective?: 'god' | 0 | 1 | 2;
   onFogPerspectiveChange?: (val: 'god' | 0 | 1 | 2) => void;
   onSeekTick?: (tick: number) => void;
+  onOpenFullPageChains?: () => void;
   drawerWide?: boolean;
   onToggleWide?: () => void;
   activeTab?: DockTab;
@@ -218,6 +219,7 @@ export const TelemetryDock: React.FC<TelemetryDockProps> = ({
   fogPerspective = 'god',
   onFogPerspectiveChange,
   onSeekTick,
+  onOpenFullPageChains,
   drawerWide = false,
   onToggleWide,
   activeTab,
@@ -327,6 +329,7 @@ export const TelemetryDock: React.FC<TelemetryDockProps> = ({
               fogPerspective={fogPerspective}
               onFogPerspectiveChange={(val) => onFogPerspectiveChange?.(val)}
               onSeekTick={(t) => onSeekTick?.(t)}
+              onOpenFullPage={onOpenFullPageChains}
               selectedTurnRequest={selectedTurnRequest}
             />
           </Suspense>

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -6,7 +6,7 @@ import { createDefaultConfig } from '../data/presets';
 import { SIM_DT } from '../engine/simulation';
 import { baselinePolicy } from './baselinePolicy';
 import { Budget } from './budget';
-import { inspectSavedMatchFiles, resolveInspectFiles } from './chainCli';
+import { inspectSavedMatchFiles, resolveInspectFiles, shouldWriteHtmlDirectory, writeHtmlPagesOutput } from './chainCli';
 import { planBenchCli } from './cliPlan';
 import {
   buildDecisionChains,
@@ -319,6 +319,60 @@ describe('Question -> Reasoning (CoT) -> Decision chains end-to-end', () => {
         rawReply: false,
       });
       expect(multiJsonl.trim().split('\n')).toHaveLength(6);
+
+      // Verify single-file HTML output escapes HTML entities and renders all 3 stages
+      const singleHtml = formatDecisionChains(saved, modelChains, {
+        format: 'html',
+        file: 'game1.json',
+      });
+      expect(singleHtml).toContain('<!doctype html>');
+      expect(singleHtml).toContain('← Main Page');
+      expect(singleHtml).toContain('1. Question — Game State Observed');
+      expect(singleHtml).toContain('2. Reasoning — Full Chain of Thought');
+      expect(singleHtml).toContain('3. Decision —');
+      expect(singleHtml).toContain('Turn 1 CoT: We start in Dark Age');
+
+      // Verify separate multi-page HTML export (index.html + one full-page HTML per match)
+      const htmlDir = join(dir, 'cot-pages');
+      expect(
+        shouldWriteHtmlDirectory({
+          enabled: true,
+          format: 'html-pages',
+          problemsOnly: false,
+          fullQuestion: false,
+          rawReply: false,
+        })
+      ).toBe(true);
+      expect(
+        shouldWriteHtmlDirectory({
+          enabled: true,
+          format: 'html',
+          problemsOnly: false,
+          fullQuestion: false,
+          rawReply: false,
+          outPath: `${htmlDir}/`,
+        })
+      ).toBe(true);
+      const htmlPages = writeHtmlPagesOutput(
+        [f1, f2],
+        {
+          enabled: true,
+          format: 'html-pages',
+          problemsOnly: false,
+          fullQuestion: false,
+          rawReply: false,
+          outPath: htmlDir,
+        },
+        htmlDir
+      );
+      expect(htmlPages.pagePaths).toHaveLength(2);
+      const indexHtml = readFileSync(htmlPages.indexPath, 'utf8');
+      expect(indexHtml).toContain('AOECMP Main Page');
+      expect(indexHtml).toContain('2026-12-27T01-00-00-000Z-BENCH-1-game1.html');
+      expect(indexHtml).toContain('2026-12-27T02-00-00-000Z-BENCH-1-game2.html');
+      const page1Html = readFileSync(htmlPages.pagePaths[0], 'utf8');
+      expect(page1Html).toContain('href="index.html"');
+      expect(page1Html).toContain('Next Match');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -370,6 +424,20 @@ describe('CLI chain inspection flags in planBenchCli', () => {
       kind: 'play',
       players: ['baseline', 'baseline', 'bot'],
       chainOptions: { enabled: true, format: 'markdown' },
+    });
+
+    const htmlPlan = await run(['--inspect', 'latest', '--format', 'html', '--out', 'report.html']);
+    expect(htmlPlan).toMatchObject({
+      kind: 'chains',
+      target: 'latest',
+      chainOptions: { format: 'html', outPath: 'report.html' },
+    });
+
+    const htmlPagesPlan = await run(['--inspect', 'all', '--format', 'html-site', '--out', 'reports/']);
+    expect(htmlPagesPlan).toMatchObject({
+      kind: 'chains',
+      target: 'all',
+      chainOptions: { format: 'html-pages', outPath: 'reports/' },
     });
 
     await expect(run(['--inspect', 'latest', '--players', 'baseline,baseline,bot'])).rejects.toThrow('cannot be combined');

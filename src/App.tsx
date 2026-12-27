@@ -58,6 +58,17 @@ import {
 
 // Loaded on demand, so the start page stays light
 const AnalysisPage = lazy(() => import('./components/analysis/AnalysisPage'));
+const ChainsPage = lazy(() => import('./components/ChainsPage'));
+
+function parseHashRoute(): { view: 'setup' | 'analysis' | 'chains'; chainsFile: string | null } {
+  const hash = window.location.hash;
+  if (hash === '#analysis') return { view: 'analysis', chainsFile: null };
+  if (hash === '#chains' || hash.startsWith('#chains/')) {
+    const raw = hash.slice('#chains/'.length);
+    return { view: 'chains', chainsFile: raw ? decodeURIComponent(raw) : null };
+  }
+  return { view: 'setup', chainsFile: null };
+}
 
 const SPEED_OPTIONS = [0.5, 1, 2, 4, 8, 16];
 
@@ -73,7 +84,13 @@ const STANCE_BADGE: Record<string, string> = {
 };
 
 export const App: React.FC = () => {
-  const [view, setView] = useState<'setup' | 'arena' | 'analysis'>(() => (window.location.hash === '#analysis' ? 'analysis' : 'setup'));
+  const initialRoute = parseHashRoute();
+  const [view, setView] = useState<'setup' | 'arena' | 'analysis' | 'chains'>(initialRoute.view);
+  const [chainsTarget, setChainsTarget] = useState<{
+    match: SavedMatch | null;
+    file: string | null;
+    fromReplay: boolean;
+  }>({ match: null, file: initialRoute.chainsFile, fromReplay: false });
   const [buildState, setBuildState] = useState<PersistentBuildState>(() => loadBuildState());
   const [config, setConfig] = useState<CompetitionConfig>(() => {
     const b = loadBuildState();
@@ -155,25 +172,60 @@ export const App: React.FC = () => {
     [simClock]
   );
 
-  const handleWatch = (match: SavedMatch) => {
+  const handleWatch = (match: SavedMatch, initialSeekTick?: number) => {
     startReplay(new Replay(match)); // Throws on a damaged file, before anything else changes
-    // A history entry of its own, so the browser's Back button returns to the analysis
-    if (window.location.hash === '#analysis') window.history.pushState(null, '', window.location.pathname);
+    // A history entry of its own, so the browser's Back button returns to the analysis or chains page
+    if (window.location.hash === '#analysis' || window.location.hash.startsWith('#chains')) {
+      window.history.pushState(null, '', window.location.pathname);
+    }
     setSpeed(2);
     setDrawerTab('chains');
     setDrawerWide(true);
     setDrawerOpen(true);
+    if (initialSeekTick !== undefined && initialSeekTick > 0) {
+      setRunning(false);
+      setSeekTick(initialSeekTick);
+    }
   };
 
-  // The analysis has its own address, so it can be bookmarked and reached with Back
+  const handleOpenChainsFile = (file: string) => {
+    setRunning(false);
+    setChainsTarget({ match: null, file, fromReplay: false });
+    window.history.pushState(null, '', `#chains/${encodeURIComponent(file)}`);
+    setView('chains');
+    window.scrollTo(0, 0);
+  };
+
+  const handleOpenChainsFromReplay = () => {
+    if (!replay) return;
+    setRunning(false);
+    setChainsTarget({
+      match: replay.match as SavedMatch,
+      file: null,
+      fromReplay: true,
+    });
+    window.history.pushState(null, '', '#chains');
+    setView('chains');
+    window.scrollTo(0, 0);
+  };
+
+  // Analysis and full-page CoT Chains have their own hash routes, so Back/Forward and bookmarks work
   useEffect(() => {
     const onNavigate = () => {
       setRunning(false);
-      setView(window.location.hash === '#analysis' ? 'analysis' : 'setup');
+      const route = parseHashRoute();
+      if (route.view === 'chains') {
+        setChainsTarget({ match: null, file: route.chainsFile, fromReplay: false });
+      }
+      setView(route.view);
       window.scrollTo(0, 0);
     };
     window.addEventListener('popstate', onNavigate);
-    return () => window.removeEventListener('popstate', onNavigate);
+    window.addEventListener('hashchange', onNavigate);
+    return () => {
+      window.removeEventListener('popstate', onNavigate);
+      window.removeEventListener('hashchange', onNavigate);
+    };
   }, []);
 
   const handleSeek = (tick: number) => {
@@ -488,10 +540,30 @@ export const App: React.FC = () => {
     );
   }
 
+  if (view === 'chains') {
+    return (
+      <Suspense fallback={<p className="py-20 text-center text-sm text-slate-300">Loading Chain-of-Thought reader</p>}>
+        <ChainsPage
+          initialMatch={chainsTarget.match}
+          initialFile={chainsTarget.file}
+          onReturnToReplay={
+            chainsTarget.fromReplay && replay
+              ? () => {
+                  window.history.pushState(null, '', window.location.pathname);
+                  setView('arena');
+                }
+              : undefined
+          }
+          onWatch={handleWatch}
+        />
+      </Suspense>
+    );
+  }
+
   if (view === 'setup') {
     return (
       <div className="min-h-screen pb-10">
-        <SavedMatches onWatch={handleWatch} />
+        <SavedMatches onWatch={handleWatch} onReadChains={handleOpenChainsFile} />
         <SetupConsole
           config={config}
           buildState={buildState}
@@ -950,6 +1022,7 @@ export const App: React.FC = () => {
               fogPerspective={fogPerspective}
               onFogPerspectiveChange={setFogPerspective}
               onSeekTick={handleSeek}
+              onOpenFullPageChains={replay ? handleOpenChainsFromReplay : undefined}
               drawerWide={drawerWide}
               onToggleWide={() => setDrawerWide((w) => !w)}
               activeTab={drawerTab}

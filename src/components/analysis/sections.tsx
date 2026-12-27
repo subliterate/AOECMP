@@ -684,7 +684,10 @@ export const MatchTable: React.FC<{ games: GameRecord[]; onWatch: (file: string)
             <td className="py-1.5 px-3 whitespace-nowrap">{g.reason ? REASONS[g.reason] : 'Stopped early'}</td>
             <td className="py-1.5 px-3 tabular-nums">{clock(g.durationSec)}</td>
             <td className="py-1.5 px-3 tabular-nums">${sum(g.players.flatMap((p) => p.replies.map((r) => r.costUsd))).toFixed(3)}</td>
-            <td className="py-1.5 px-3"><button onClick={() => onWatch(g.file)} className="text-sky-300 hover:text-sky-200 underline underline-offset-2 cursor-pointer">Watch</button></td>
+            <td className="py-1.5 px-3 whitespace-nowrap space-x-3">
+              <button onClick={() => onWatch(g.file)} className="text-sky-300 hover:text-sky-200 underline underline-offset-2 cursor-pointer">Watch</button>
+              <a href={`#chains/${encodeURIComponent(g.file)}`} className="text-amber-300 hover:text-amber-200 underline underline-offset-2">CoT</a>
+            </td>
           </tr>
         ))}
       </tbody>

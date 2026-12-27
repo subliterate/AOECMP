@@ -79,10 +79,14 @@ REASONING & DECISION CHAIN OPTIONS (COT CAPTURE, CLI ANALYSIS & EXPORT)
   --chains, --print-chains    print full Question -> Reasoning -> Decision chains after each played match
                               (or inspect the latest saved match when used without --players / --by)
   --format <fmt>              output format for --inspect / --chains (default text):
-                                text      readable terminal view of Question, full CoT, and Decision diff
-                                markdown  Markdown report (alias: md)
-                                json      structured JSON document with match metadata and chains[]
-                                jsonl     one self-contained JSON chain per line for jq / Python / pandas
+                                text        readable terminal view of Question, full CoT, and Decision diff
+                                markdown    Markdown report (alias: md)
+                                html        standalone full-page HTML report (separate from the main page;
+                                            pass a directory in --out to split into index.html + per-match pages)
+                                html-pages  dedicated index.html + one separate full-page HTML file per match
+                                            (aliases: html-dir, html-site; default dir: bench-results/chains-html)
+                                json        structured JSON document with match metadata and chains[]
+                                jsonl       one self-contained JSON chain per line for jq / Python / pandas
   --player <slot|model>       filter chains to slot 0, 1, 2 or a model name substring (e.g. "mimo")
   --turn <n | a..b>           filter chains to a player turn number or inclusive range (e.g. 3 or 1..5)
   --problems                  only show turns with API errors, token cutoffs, retries, or rejected orders
@@ -256,9 +260,11 @@ EXAMPLES
   # Find the 2 models from other labs closest in cost and coding score to anthropic/claude-haiku-5.5
   npm run bench -- --by cost,coding --differ provider --with anthropic/claude-haiku-5.5 --dry-run
 
-  # Inspect Question -> Reasoning (CoT) -> Decision chains from the latest saved match or export JSONL
+  # Inspect Question -> Reasoning (CoT) -> Decision chains from the latest saved match or export HTML / JSONL
   npm run chains
   npm run chains -- latest --player 1 --turn 1..5 --full-question
+  npm run chains -- latest --format html --out cot-report.html
+  npm run chains -- all --format html-pages --out cot-reports/
   npm run chains -- all --problems --format markdown --out problem-turns.md
   npm run chains -- 2026-12-26 --format jsonl --out chains.jsonl`;
 
@@ -518,8 +524,23 @@ export async function planBenchCli(
 
   if (values.help) return { kind: 'help', output: HELP };
   if (values.out && values['chains-out']) throw new Error('Pass either --out or --chains-out, not both');
-  const rawFormat = oneOf('format', values.format, ['text', 'markdown', 'md', 'json', 'jsonl'] as const);
-  const format: ChainFormat = rawFormat === 'md' ? 'markdown' : rawFormat;
+  const rawFormat = oneOf('format', values.format, [
+    'text',
+    'markdown',
+    'md',
+    'json',
+    'jsonl',
+    'html',
+    'html-pages',
+    'html-dir',
+    'html-site',
+  ] as const);
+  const format: ChainFormat =
+    rawFormat === 'md'
+      ? 'markdown'
+      : rawFormat === 'html-dir' || rawFormat === 'html-site'
+        ? 'html-pages'
+        : rawFormat;
   const outPath = values.out ?? values['chains-out'];
   const printChains = Boolean(values.chains || values['print-chains']);
   const chainOptions: ChainCliOptions = {

@@ -70,7 +70,7 @@ npm run bench -- --players anthropic/claude-haiku-5.5,openai/gpt-6-luna,google/g
 npm run dev
 ```
 
-Open <http://localhost:5173> and choose the match under **Watch a saved match**. The **CoT Chains** inspector opens alongside the battlefield so you can pause, change speed, toggle each empire's fog of war, jump to the exact moment each question was asked or when its orders took effect, and read every turn's **1. Question** (observed state & prompt) → **2. Reasoning** (full Chain of Thought & scratchpad note) → **3. Decision** (order diff, standing orders, rejections & blocks). Watching is free.
+Open <http://localhost:5173> and choose the match under **Watch a saved match** (or click **Read CoT** / open <http://localhost:5173/#chains> for the dedicated full-page CoT reader). In Match-Replay, the **CoT Chains** inspector opens alongside the battlefield with both **Focused** (replay-synced single turn) and **All Turns** (continuous full-CoT stream) modes, **Jump to Question / Decision**, **Empire Fog**, and a **Full Page** button to read every turn's untruncated **1. Question** → **2. Reasoning (Full CoT)** → **3. Decision** on a separate full page. Watching is free.
 
 ### 7. Analyze all matches
 
@@ -96,7 +96,7 @@ Keep the `--` after `bench`, or npm takes the options for itself.
 | `--seed` | Map seed; the same text gives the same map | `BENCH` |
 | `--chains` | Print full Question → Reasoning (CoT) → Decision chains after each match | off |
 | `--inspect` | Inspect Question → Reasoning → Decision chains from saved matches (`latest`, `all`, or file) | |
-| `--format` | Chain output format: `text`, `markdown` (`md`), `json`, or `jsonl` | `text` |
+| `--format` | Chain output format: `text`, `markdown` (`md`), `html`, `html-pages`, `json`, or `jsonl` | `text` |
 | `--chains-out` | Write formatted decision chains to a file on disk (alias `--out`) | |
 | `--dry-run` | Check models and show prices, without paid calls | off |
 | `--help` | Full guide to match, chain-inspection, and model-grouping options | |
@@ -116,6 +116,12 @@ npm run chains -- latest --player 1 --turn 1..5 --full-question
 
 # Diagnose only turns with token cutoffs, retries, or rejected orders across all saved matches
 npm run chains -- all --problems --format markdown --out problem-turns.md
+
+# Export a standalone full-page HTML report (separate from the main page)
+npm run chains -- latest --format html --out cot-report.html
+
+# Export a main index.html + one separate full-page HTML file per match
+npm run chains -- all --format html-pages --out cot-reports/
 
 # Export structured JSONL (one decision chain per line) for Python / pandas / jq analysis
 npm run chains -- all --format jsonl --out chains.jsonl

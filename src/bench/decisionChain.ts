@@ -13,6 +13,7 @@ import {
 } from '../engine/types';
 import { buildObservation, Observation } from './observation';
 import type { CallRecord, ReasoningBlock } from './openrouter';
+import { formatHtmlReport } from './htmlChains';
 import { Replay, ReplayMatch } from './replay';
 
 export interface ChainAttempt {
@@ -110,17 +111,20 @@ export interface ChainFilter {
   search?: string;
 }
 
-export type ChainFormat = 'text' | 'markdown' | 'json' | 'jsonl';
+export type ChainFormat = 'text' | 'markdown' | 'json' | 'jsonl' | 'html' | 'html-pages';
 
 export interface FormatChainOptions {
   format?: ChainFormat;
   file?: string;
-  /** Include verbatim Observation JSON for every chain in text/markdown output */
+  /** Include verbatim Observation JSON for every chain in text/markdown/html output */
   fullQuestion?: boolean;
-  /** Always include raw JSON reply content in text/markdown output */
+  /** Always include raw JSON reply content in text/markdown/html output */
   rawReply?: boolean;
   /** Total chains in the match before filtering, for header context */
   totalChains?: number;
+  /** Back link for standalone HTML pages */
+  backHref?: string;
+  backLabel?: string;
 }
 
 const FIRST_ASK_TICK = 20;
@@ -1002,6 +1006,9 @@ export function formatDecisionChains(
       null,
       2
     );
+  }
+  if (format === 'html' || format === 'html-pages') {
+    return formatHtmlReport(match, chains, opts);
   }
   if (format === 'markdown') {
     return formatMarkdownReport(match, chains, opts);

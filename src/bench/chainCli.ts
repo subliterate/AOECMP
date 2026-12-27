@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, extname, join } from 'node:path';
 import {
   buildDecisionChains,
   ChainFilter,
@@ -7,7 +7,9 @@ import {
   DecisionChain,
   filterDecisionChains,
   formatDecisionChains,
+  hasChainIssue,
 } from './decisionChain';
+import { formatHtmlIndexPage, formatHtmlReport, HtmlIndexEntry } from './htmlChains';
 import { parseSavedMatch, SavedMatch } from './replay';
 
 export interface ChainCliOptions extends ChainFilter {
@@ -81,7 +83,123 @@ export function renderMatchChains(
   return { rendered, allChains, shownChains };
 }
 
+export function shouldWriteHtmlDirectory(opts: ChainCliOptions): boolean {
+  if (opts.format === 'html-pages') return true;
+  if (opts.format !== 'html' || !opts.outPath) return false;
+  if (opts.outPath.endsWith('/') || opts.outPath.endsWith('\\')) return true;
+  if (existsSync(opts.outPath) && statSync(opts.outPath).isDirectory()) return true;
+  return extname(opts.outPath).toLowerCase() === '';
+}
+
+export interface HtmlPagesResult {
+  outDir: string;
+  indexPath: string;
+  pagePaths: string[];
+}
+
+/**
+ * Exports a dedicated main index page (`index.html`) plus one separate full-page HTML report
+ * per match (`<match>.html`), keeping each match's full CoT on its own page.
+ */
+export function writeHtmlPagesOutput(
+  files: string[],
+  opts: ChainCliOptions,
+  outDir = opts.outPath || join('bench-results', 'chains-html')
+): HtmlPagesResult {
+  mkdirSync(outDir, { recursive: true });
+  const loaded = files.map((path) => {
+    const file = basename(path);
+    const stem = file.replace(/\.json$/i, '');
+    const pageName = `${stem}.html`;
+    const match = parseSavedMatch(readFileSync(path, 'utf8'));
+    const allChains = buildDecisionChains(match, { reconstruct: true });
+    const shownChains = filterDecisionChains(allChains, opts);
+    return { path, file, pageName, match, allChains, shownChains };
+  });
+
+  const pagePaths: string[] = [];
+  const entries: HtmlIndexEntry[] = [];
+
+  loaded.forEach((item, idx) => {
+    const prev = idx > 0 ? { href: loaded[idx - 1].pageName, label: 'Previous Match' } : null;
+    const next = idx < loaded.length - 1 ? { href: loaded[idx + 1].pageName, label: 'Next Match' } : null;
+    const html = formatHtmlReport(item.match, item.shownChains, {
+      file: item.file,
+      totalChains: item.allChains.length,
+      fullQuestion: opts.fullQuestion,
+      rawReply: opts.rawReply,
+      backHref: 'index.html',
+      backLabel: '← All Match Reports',
+      prevMatch: prev,
+      nextMatch: next,
+    });
+    const pagePath = join(outDir, item.pageName);
+    writeFileSync(pagePath, html, 'utf8');
+    pagePaths.push(pagePath);
+
+    entries.push({
+      href: item.pageName,
+      file: item.file,
+      savedAt: item.match.savedAt,
+      seed: item.match.config.seed,
+      players: item.match.players,
+      winner: item.match.winner,
+      aborted: item.match.aborted,
+      durationSec: Math.round(item.match.ticks * item.match.simDt),
+      spentUsd: item.match.spentUsd,
+      effort: item.match.settings?.effort ?? 'n/a',
+      totalChains: item.allChains.length,
+      shownChains: item.shownChains.length,
+      cotCaptured: item.shownChains.filter((c) => c.reasoningSource === 'captured').length,
+      reasoningTokens: item.shownChains.reduce((s, c) => s + c.reasoningTokens, 0),
+      issueCount: item.shownChains.filter(hasChainIssue).length,
+    });
+  });
+
+  // Newest match first on the index page
+  const indexPath = join(outDir, 'index.html');
+  writeFileSync(indexPath, formatHtmlIndexPage([...entries].reverse()), 'utf8');
+  return { outDir, indexPath, pagePaths };
+}
+
 export function inspectSavedMatchFiles(files: string[], opts: ChainCliOptions): string {
+  if (opts.format === 'html' && files.length > 1) {
+    // Combine multiple matches into one valid HTML document with a match table-of-contents
+    const sections = files.map((path, idx) => {
+      const match = parseSavedMatch(readFileSync(path, 'utf8'));
+      const allChains = buildDecisionChains(match, { reconstruct: true });
+      const shownChains = filterDecisionChains(allChains, opts);
+      return { idx, file: basename(path), match, allChains, shownChains };
+    });
+    const base = formatHtmlReport(sections[0].match, sections[0].shownChains, {
+      file: `${sections.length} matches`,
+      totalChains: sections.reduce((s, x) => s + x.allChains.length, 0),
+      fullQuestion: opts.fullQuestion,
+      rawReply: opts.rawReply,
+    });
+    // Stitch each match's cards cleanly into one valid page
+    const navLinks = sections
+      .map((s) => `<a class="toc-chip mono" href="#match-${s.idx + 1}">Match #${s.idx + 1}: ${s.file} (${s.shownChains.length})</a>`)
+      .join('');
+    const bodyBlocks = sections
+      .map((s) => {
+        const single = formatHtmlReport(s.match, s.shownChains, {
+          file: s.file,
+          totalChains: s.allChains.length,
+          fullQuestion: opts.fullQuestion,
+          rawReply: opts.rawReply,
+        });
+        const listMatch = single.match(/<section id="chains-list">([\s\S]*?)<\/section>\s*<\/main>/);
+        const cards = listMatch ? listMatch[1] : '';
+        return `<div id="match-${s.idx + 1}" style="margin:26px 0 12px;padding-top:12px;border-top:2px solid var(--border);"><h2 style="margin:0 0 6px;color:#fef3c7;font-size:18px;">Match #${s.idx + 1}: ${s.file} — ${s.match.players.join(' vs ')}</h2></div>${cards}`;
+      })
+      .join('');
+    return base.replace(
+      /<section id="chains-list">[\s\S]*?<\/section>\s*<\/main>/,
+      `<div class="toc" style="margin-bottom:16px;"><strong style="color:#fef3c7;">Matches in this report (${sections.length}):</strong><div class="toc-list">${navLinks}</div></div><section id="chains-list">${bodyBlocks}</section></main>`
+    );
+  }
+
   if (opts.format === 'json' && files.length > 1) {
     const matches = files.map((path) => {
       const match = parseSavedMatch(readFileSync(path, 'utf8'));

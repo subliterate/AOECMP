@@ -40,6 +40,12 @@ export interface SavedMatchSummary {
   aborted: string | null;
   seconds: number;
   spentUsd: number;
+  /** Turns with captured full Chain-of-Thought text (present in newer index.json files) */
+  cotTurns?: number;
+  /** Total model API calls recorded */
+  totalCalls?: number;
+  /** Total reasoning tokens reported across all calls */
+  reasoningTokens?: number;
 }
 
 /** Read a result file, with an explanation when it is something else. */
