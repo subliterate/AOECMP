@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, extname, join } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { basename, dirname, extname, join, resolve } from 'node:path';
 import {
   buildDecisionChains,
   ChainFilter,
@@ -10,7 +10,7 @@ import {
   hasChainIssue,
 } from './decisionChain';
 import { formatHtmlIndexPage, formatHtmlReport, HtmlIndexEntry } from './htmlChains';
-import { parseSavedMatch, SavedMatch } from './replay';
+import { parseSavedMatch, SavedMatch, SavedMatchSummary } from './replay';
 
 export interface ChainCliOptions extends ChainFilter {
   enabled: boolean;
@@ -239,4 +239,140 @@ export function writeChainsOutput(outPath: string, content: string): void {
   const dir = dirname(outPath);
   if (dir && dir !== '.') mkdirSync(dir, { recursive: true });
   writeFileSync(outPath, content.endsWith('\n') ? content : `${content}\n`, 'utf8');
+}
+
+/**
+ * Rebuilds `bench-results/index.json` from the `.json` match files currently in `resultsDir`.
+ * Deleted or unreadable files automatically drop out of the webpage list.
+ */
+export function rebuildBenchIndex(resultsDir = 'bench-results'): SavedMatchSummary[] {
+  if (!existsSync(resultsDir)) return [];
+  const list = readdirSync(resultsDir)
+    .filter((f) => f.endsWith('.json') && f !== 'index.json')
+    .sort()
+    .reverse()
+    .flatMap((file): SavedMatchSummary[] => {
+      try {
+        const m = parseSavedMatch(readFileSync(join(resultsDir, file), 'utf8'));
+        const { savedAt, players, winner, aborted, spentUsd } = m;
+        const calls = m.calls ?? [];
+        const cotTurns = calls.filter((c) => typeof c.reasoning === 'string' && c.reasoning.trim().length > 0).length;
+        const reasoningTokens = calls.reduce((s, c) => s + (c.reasoningTokens ?? 0), 0);
+        return [
+          {
+            file,
+            savedAt,
+            players,
+            winner,
+            aborted,
+            spentUsd,
+            seconds: m.ticks * m.simDt,
+            cotTurns,
+            totalCalls: calls.length,
+            reasoningTokens,
+          },
+        ];
+      } catch {
+        return [];
+      }
+    });
+  writeFileSync(join(resultsDir, 'index.json'), JSON.stringify(list, null, 1));
+  return list;
+}
+
+/** Validates that `filename` is a direct `.json` match file inside `resultsDir` (no path traversal). */
+export function assertSafeMatchFilename(filename: string, resultsDir = 'bench-results'): string {
+  const trimmed = filename.trim();
+  if (
+    !trimmed ||
+    trimmed === 'index.json' ||
+    !trimmed.endsWith('.json') ||
+    trimmed.includes('/') ||
+    trimmed.includes('\\') ||
+    trimmed.includes('..') ||
+    basename(trimmed) !== trimmed
+  ) {
+    throw new Error(`Refusing to delete "${filename}": must be a saved match .json filename inside ${resultsDir}/`);
+  }
+  const absDir = resolve(resultsDir);
+  const absFile = resolve(absDir, trimmed);
+  if (dirname(absFile) !== absDir) {
+    throw new Error(`Refusing to delete "${filename}": path escapes ${resultsDir}/`);
+  }
+  return absFile;
+}
+
+/**
+ * Resolves `--delete <target>` strictly to saved match filenames inside `resultsDir`.
+ * Supports: "latest", "all", "aborted", exact filename (or path inside `resultsDir`), or substring match.
+ */
+export function resolveDeleteTargets(target: string, resultsDir = 'bench-results'): string[] {
+  const trimmed = target.trim();
+  if (!trimmed) throw new Error('--delete requires a target (e.g. a filename, substring, "latest", "aborted", or "all")');
+  if (!existsSync(resultsDir)) {
+    throw new Error(`Folder "${resultsDir}/" does not exist.`);
+  }
+
+  const files = readdirSync(resultsDir)
+    .filter((f) => f.endsWith('.json') && f !== 'index.json')
+    .sort();
+  if (files.length === 0) {
+    throw new Error(`No saved matches found in "${resultsDir}/".`);
+  }
+
+  const lower = trimmed.toLowerCase();
+  if (lower === 'latest' || lower === 'last') return [files[files.length - 1]];
+  if (lower === 'all') return files;
+  if (lower === 'aborted') {
+    const abortedFiles = files.filter((f) => {
+      try {
+        return Boolean(parseSavedMatch(readFileSync(join(resultsDir, f), 'utf8')).aborted);
+      } catch {
+        return false;
+      }
+    });
+    if (abortedFiles.length === 0) throw new Error(`No aborted matches found in "${resultsDir}/".`);
+    return abortedFiles;
+  }
+
+  // Allow passing `bench-results/<file>.json` as long as it resolves inside `resultsDir`
+  const absDir = resolve(resultsDir);
+  const candidateAbs = resolve(trimmed);
+  if (dirname(candidateAbs) === absDir && files.includes(basename(candidateAbs))) {
+    return [basename(candidateAbs)];
+  }
+
+  const exact = files.find((f) => f === trimmed || f === `${trimmed}.json`);
+  if (exact) return [exact];
+
+  const matched = files.filter((f) => f.toLowerCase().includes(lower));
+  if (matched.length > 0) return matched;
+
+  const recent = files.slice(-5).reverse().join(', ');
+  throw new Error(`No saved match matched "${trimmed}". Recent files in ${resultsDir}/: ${recent}`);
+}
+
+export function deleteSavedMatchFiles(
+  filenames: string[],
+  resultsDir = 'bench-results'
+): { deleted: string[]; remaining: SavedMatchSummary[] } {
+  const deleted: string[] = [];
+  for (const name of filenames) {
+    const absFile = assertSafeMatchFilename(name, resultsDir);
+    if (!existsSync(absFile) || !statSync(absFile).isFile()) {
+      throw new Error(`Saved match "${name}" does not exist in ${resultsDir}/`);
+    }
+    unlinkSync(absFile);
+    deleted.push(name);
+  }
+  const remaining = rebuildBenchIndex(resultsDir);
+  return { deleted, remaining };
+}
+
+export function deleteSavedMatchFile(
+  filename: string,
+  resultsDir = 'bench-results'
+): { deleted: string; remaining: SavedMatchSummary[] } {
+  const res = deleteSavedMatchFiles([filename], resultsDir);
+  return { deleted: res.deleted[0], remaining: res.remaining };
 }

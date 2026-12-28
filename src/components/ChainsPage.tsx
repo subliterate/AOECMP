@@ -16,7 +16,9 @@ import {
   Play,
   Search,
   Sparkles,
+  Trash2,
 } from 'lucide-react';
+import { copyToClipboard } from '../bench/clipboard';
 import {
   buildDecisionChains,
   createChainReconstructor,
@@ -32,6 +34,7 @@ import {
 } from '../bench/decisionChain';
 import { SYSTEM_PROMPT } from '../bench/prompt';
 import { parseSavedMatch, SavedMatch, SavedMatchSummary } from '../bench/replay';
+import { canDeleteSavedMatches, deleteSavedMatch } from '../bench/savedMatchApi';
 import { AGE_NAMES } from '../engine/constants';
 import { formatClock } from './TelemetryDock';
 
@@ -89,6 +92,8 @@ export const ChainsPage: React.FC<ChainsPageProps> = ({
   const [showAllPromptJson, setShowAllPromptJson] = useState(false);
   const [showSystemRules, setShowSystemRules] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   const pickerRef = useRef<HTMLInputElement>(null);
 
@@ -184,21 +189,44 @@ export const ChainsPage: React.FC<ChainsPageProps> = ({
   };
 
   const copyText = async (text: string, id: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
+    if (await copyToClipboard(text)) {
       setCopiedId(id);
       setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1600);
-    } catch {
-      // Clipboard restricted
     }
   };
 
   const handleSelectSaved = (file: string) => {
+    setConfirmDelete(false);
     setPlayerFilter('all');
     setProblemsOnly(false);
     setSearch('');
     window.history.replaceState(null, '', `#chains/${encodeURIComponent(file)}`);
     void loadFromFile(file);
+  };
+
+  const handleDeleteCurrent = async () => {
+    if (!selectedFile || !matchList.some((m) => m.file === selectedFile)) return;
+    setError(null);
+    setDeleting(true);
+    try {
+      await deleteSavedMatch(selectedFile);
+      const nextList = matchList.filter((m) => m.file !== selectedFile);
+      setMatchList(nextList);
+      setConfirmDelete(false);
+      if (nextList.length > 0) {
+        const nextFile = nextList[0].file;
+        window.history.replaceState(null, '', `#chains/${encodeURIComponent(nextFile)}`);
+        await loadFromFile(nextFile);
+      } else {
+        setSelectedFile('');
+        setMatch(null);
+        window.history.replaceState(null, '', '#chains');
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDeleting(false);
+    }
   };
 
   const handleUpload = async (file: File) => {
@@ -311,6 +339,34 @@ export const ChainsPage: React.FC<ChainsPageProps> = ({
                 </option>
               ))}
             </select>
+            {canDeleteSavedMatches && selectedFile && matchList.some((m) => m.file === selectedFile) &&
+              (confirmDelete ? (
+                <div className="flex items-center gap-1">
+                  <button
+                    onClick={() => void handleDeleteCurrent()}
+                    disabled={deleting}
+                    className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white font-bold cursor-pointer"
+                  >
+                    {deleting ? 'Deleting…' : 'Confirm Delete'}
+                  </button>
+                  <button
+                    onClick={() => setConfirmDelete(false)}
+                    disabled={deleting}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button
+                  onClick={() => setConfirmDelete(true)}
+                  title={`Delete ${selectedFile} from bench-results/`}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-rose-500/20 border border-slate-700 hover:border-rose-400/60 text-slate-300 hover:text-rose-200 flex items-center gap-1 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Delete match</span>
+                </button>
+              ))}
           </div>
         )}
 

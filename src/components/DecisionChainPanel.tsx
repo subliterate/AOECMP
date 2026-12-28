@@ -22,6 +22,7 @@ import {
   Sparkles,
   Square,
 } from 'lucide-react';
+import { copyToClipboard } from '../bench/clipboard';
 import {
   buildDecisionChains,
   createChainReconstructor,
@@ -121,12 +122,9 @@ const ReplayChainCard: React.FC<ChainCardProps> = ({
   const showReplyBox = showRawReply || Boolean(chain.problem) || chain.rejected.length > 0;
 
   const copyText = async (text: string, key: 'cot' | 'q') => {
-    try {
-      await navigator.clipboard.writeText(text);
+    if (await copyToClipboard(text)) {
       setCopiedKey(key);
       setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1600);
-    } catch {
-      // Clipboard unavailable
     }
   };
 
@@ -777,13 +775,10 @@ export const DecisionChainPanel: React.FC<DecisionChainPanelProps> = ({
   };
 
   const handleCopyMarkdown = async () => {
-    try {
-      const md = formatDecisionChains(match, filtered, { format: 'markdown', totalChains: chains.length });
-      await navigator.clipboard.writeText(md);
+    const md = formatDecisionChains(match, filtered, { format: 'markdown', totalChains: chains.length });
+    if (await copyToClipboard(md)) {
       setCopiedMd(true);
       setTimeout(() => setCopiedMd(false), 1600);
-    } catch {
-      // Clipboard unavailable
     }
   };
 

@@ -6,6 +6,7 @@ import { findInsights, shortName } from '../../analysis/insights';
 import { fromUpload, listSavedMatches, loadGames, LoadProgress, MatchFile } from '../../analysis/load';
 import { sum } from '../../analysis/stats';
 import { parseSavedMatch, SavedMatch } from '../../bench/replay';
+import { canDeleteSavedMatches, deleteSavedMatch } from '../../bench/savedMatchApi';
 import { IdentityProvider, ModelLegend, Select, TipProvider } from './kit';
 import { Findings, Heading, MatchTable, Methods, pct, Reasons, Results, SectionProps, Style, Thinking, Unfolding } from './sections';
 
@@ -56,6 +57,18 @@ export const AnalysisPage: React.FC<AnalysisPageProps> = ({ onWatch }) => {
     }
   };
 
+  const removeMatch = async (file: string) => {
+    setError(null);
+    const entry = files?.find((f) => f.name === file);
+    if (!entry) return;
+    try {
+      if (!entry.uploaded) await deleteSavedMatch(file);
+      setFiles((old) => (old ? old.filter((f) => f.name !== file) : old));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
   const ready = progress !== null && files !== null && progress.done === progress.total;
   return (
       <div className="min-h-screen text-slate-100">
@@ -93,14 +106,22 @@ export const AnalysisPage: React.FC<AnalysisPageProps> = ({ onWatch }) => {
               <p className="text-xs text-slate-400 mt-3">Needed once per match. No model is called.</p>
             </div>
           ) : (
-            <Report progress={progress} onWatch={(f) => void watch(f)} />
+            <Report
+              progress={progress}
+              onWatch={(f) => void watch(f)}
+              onDelete={canDeleteSavedMatches ? (f) => void removeMatch(f) : undefined}
+            />
           )}
         </div>
       </div>
   );
 };
 
-const Report: React.FC<{ progress: LoadProgress; onWatch: (file: string) => void }> = ({ progress, onWatch }) => {
+const Report: React.FC<{
+  progress: LoadProgress;
+  onWatch: (file: string) => void;
+  onDelete?: (file: string) => void;
+}> = ({ progress, onWatch, onDelete }) => {
   const usable = useMemo(() => progress.games.filter((g) => g.replayOk && g.winnerSlot !== null), [progress]);
   const stopped = progress.games.filter((g) => g.winnerSlot === null).length;
   const changed = progress.games.filter((g) => g.winnerSlot !== null && !g.replayOk).length;
@@ -231,7 +252,7 @@ const Report: React.FC<{ progress: LoadProgress; onWatch: (file: string) => void
           <div className="mt-4"><Thinking {...props} /></div>
 
           <Heading id="matches" title="All matches">The matches behind these numbers. Watch any of them again.</Heading>
-          <div className="mt-4"><MatchTable games={games} onWatch={onWatch} /></div>
+          <div className="mt-4"><MatchTable games={games} onWatch={onWatch} onDelete={onDelete} /></div>
 
           <Heading id="methods" title="How to read this">Methods and limits.</Heading>
           <div className="mt-4"><Methods matches={games.length} /></div>

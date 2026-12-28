@@ -5,7 +5,8 @@ import { parseOrders } from '../engine/orders';
 import { baselinePolicy } from './baselinePolicy';
 import { Budget } from './budget';
 import { buildObservation, Observation } from './observation';
-import { CallRecord, fetchModels, ModelInfo, openRouterPolicy } from './openrouter';
+import { CallRecord, fetchModels, ModelInfo, OpenRouterModel, openRouterPolicy } from './openrouter';
+import { pickComparableOpenRouterTrio, previewProfileForOpenRouter, toCatalogSnapshot } from './openrouterCatalog';
 import { Link, remoteSpending, runPool, serveSpending } from './matchProcess';
 import { ORDERS_SCHEMA } from './prompt';
 import { MatchAborted, runMatch } from './runMatch';
@@ -314,5 +315,70 @@ describe('Shared spending cap', () => {
     });
     expect(most).toBe(2);
     expect(finished).toEqual([0, 1, 2, 3]);
+  });
+});
+
+describe('Browser OpenRouter catalog snapshot and trio matcher', () => {
+  it('groups playable multi-lab OpenRouter models, flags variants, and auto-matches 3 labs', () => {
+    const raw: OpenRouterModel[] = [
+      {
+        id: 'deepseek/deepseek-v4.1-flash-1214',
+        name: 'DeepSeek V4.1 Flash',
+        is_open_weight: true,
+        context_length: 128_000,
+        pricing: { prompt: '0.0000005', completion: '0.000002' },
+        supported_parameters: ['structured_outputs', 'reasoning'],
+        reasoning: { supported_efforts: ['low', 'high'] },
+        benchmarks: { artificial_analysis: { intelligence_index: 40, coding_agent_index: 38 } },
+      },
+      {
+        id: 'deepseek/deepseek-v4.1-flash-1214:batch',
+        name: 'DeepSeek V4.1 Flash (batch)',
+        is_open_weight: true,
+        context_length: 128_000,
+        pricing: { prompt: '0.00000025', completion: '0.000001' },
+        supported_parameters: ['structured_outputs', 'reasoning'],
+        reasoning: { supported_efforts: ['low', 'high'] },
+        benchmarks: { artificial_analysis: { intelligence_index: 40 } },
+      },
+      {
+        id: 'qwen/qwen4-35b-a3b',
+        name: 'Qwen4 35B A3B',
+        is_open_weight: true,
+        context_length: 256_000,
+        pricing: { prompt: '0.0000006', completion: '0.0000022' },
+        supported_parameters: ['structured_outputs', 'reasoning'],
+        benchmarks: { artificial_analysis: { intelligence_index: 39 } },
+      },
+      {
+        id: 'mistralai/mistral-5-flash',
+        name: 'Mistral 5 Flash',
+        is_open_weight: true,
+        context_length: 128_000,
+        pricing: { prompt: '0.00000055', completion: '0.0000021' },
+        supported_parameters: ['structured_outputs'],
+        benchmarks: { artificial_analysis: { intelligence_index: 37 } },
+      },
+      {
+        id: 'openrouter/auto',
+        name: 'OpenRouter Auto',
+        pricing: { prompt: '-1', completion: '-1' },
+        supported_parameters: ['structured_outputs'],
+        architecture: { tokenizer: 'Router' },
+      },
+    ];
+
+    const snap = toCatalogSnapshot(raw);
+    expect(snap.totalCount).toBe(4); // excludes openrouter/auto router
+    expect(snap.basePlayableCount).toBe(3); // excludes :batch variant
+    expect(snap.labs.map((l) => l.lab).sort()).toEqual(['deepseek', 'mistralai', 'qwen']);
+
+    const trio = pickComparableOpenRouterTrio(snap, 'balanced');
+    expect(trio).not.toBeNull();
+    expect(new Set(trio!.map((id) => id.split('/')[0])).size).toBe(3);
+
+    const profile = previewProfileForOpenRouter(snap.entries[0]);
+    expect(profile.macroIQ).toBeGreaterThanOrEqual(55);
+    expect(profile.baseEapm).toBeGreaterThan(100);
   });
 });

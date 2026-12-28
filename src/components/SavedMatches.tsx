@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Brain, ChartScatter, Film, FolderOpen, Play } from 'lucide-react';
+import { Brain, ChartScatter, Film, FolderOpen, Play, Trash2 } from 'lucide-react';
 import { parseSavedMatch, SavedMatch, SavedMatchSummary } from '../bench/replay';
+import { canDeleteSavedMatches, deleteSavedMatch } from '../bench/savedMatchApi';
 import { formatClock } from './TelemetryDock';
 
 interface SavedMatchesProps {
@@ -11,6 +12,8 @@ interface SavedMatchesProps {
 export const SavedMatches: React.FC<SavedMatchesProps> = ({ onWatch, onReadChains }) => {
   const [matches, setMatches] = useState<SavedMatchSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [confirmDeleteFile, setConfirmDeleteFile] = useState<string | null>(null);
+  const [deletingFile, setDeletingFile] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const refresh = useCallback(async () => {
@@ -47,6 +50,20 @@ export const SavedMatches: React.FC<SavedMatchesProps> = ({ onWatch, onReadChain
       if (!res.ok) throw new Error(`Could not open ${file}`);
       return res.text();
     });
+
+  const handleDelete = async (file: string) => {
+    setError(null);
+    setDeletingFile(file);
+    try {
+      await deleteSavedMatch(file);
+      setConfirmDeleteFile(null);
+      setMatches((prev) => (prev ? prev.filter((m) => m.file !== file) : prev));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDeletingFile(null);
+    }
+  };
 
   return (
     <section className="max-w-[1480px] mx-auto px-4 sm:px-6 pt-6">
@@ -147,6 +164,34 @@ export const SavedMatches: React.FC<SavedMatchesProps> = ({ onWatch, onReadChain
                   <Brain className="w-3.5 h-3.5 text-amber-400" />
                   <span className="hidden sm:inline">Read CoT</span>
                 </a>
+                {canDeleteSavedMatches &&
+                  (confirmDeleteFile === m.file ? (
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        onClick={() => void handleDelete(m.file)}
+                        disabled={deletingFile === m.file}
+                        className="px-2.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-[11px] font-bold cursor-pointer transition"
+                      >
+                        {deletingFile === m.file ? 'Deleting…' : 'Confirm'}
+                      </button>
+                      <button
+                        onClick={() => setConfirmDeleteFile(null)}
+                        disabled={deletingFile === m.file}
+                        className="px-2 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 text-[11px] cursor-pointer transition"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      onClick={() => setConfirmDeleteFile(m.file)}
+                      title={`Delete ${m.file} from bench-results/`}
+                      aria-label={`Delete ${m.file}`}
+                      className="px-2 py-2 rounded-lg bg-slate-900/80 hover:bg-rose-500/20 border border-slate-700/70 hover:border-rose-400/60 text-slate-400 hover:text-rose-200 flex items-center shrink-0 cursor-pointer transition"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  ))}
               </li>
             ))}
           </ul>

@@ -98,7 +98,8 @@ Keep the `--` after `bench`, or npm takes the options for itself.
 | `--inspect` | Inspect Question → Reasoning → Decision chains from saved matches (`latest`, `all`, or file) | |
 | `--format` | Chain output format: `text`, `markdown` (`md`), `html`, `html-pages`, `json`, or `jsonl` | `text` |
 | `--chains-out` | Write formatted decision chains to a file on disk (alias `--out`) | |
-| `--dry-run` | Check models and show prices, without paid calls | off |
+| `--delete` | Delete saved match file(s) from `bench-results/` (`<file>`, substring, `latest`, `aborted`, or `all`; add `--dry-run` to preview) | |
+| `--dry-run` | Check models and show prices (or preview `--delete`), without paid calls | off |
 | `--help` | Full guide to match, chain-inspection, and model-grouping options | |
 
 Two free scripted players are included: `baseline` gives simple orders through the same interface as the models, and `bot` is the web page's scripted bot.
@@ -143,10 +144,13 @@ npm run bench -- --by cost:2,size:1,arena-rank:1 --differ provider --dry-run
 
 # Sweep all 2^k - 1 subsets (add --top 3 for 3 trios per subset, or --tiers for non-overlapping tiers)
 npm run bench -- --by cost,size,intelligence --every-combination --top 3
-npm run bench -- --by cost,size,intelligence --every-combination --pick 7.2 --dry-run
+npm run bench -- --by cost,size,intelligence --every-combination --pick 7.1..3 --dry-run
 
-# Partition budget models into disjoint tiers of 3 and play 3 rotated games with tier #2
-npm run bench -- --by cost,intelligence --where "cost<=0.02" --tiers --pick 2 --games 3
+# Anchor 1 model with --with and play multiple matched trios under one --max-usd cap
+npm run bench -- --by cost,intelligence --differ provider --with anthropic/claude-haiku-5.5 --pick 1,2,3 --games 3 --max-usd 5
+
+# Partition budget models into disjoint tiers of 3 and play 3 rotated games with tiers #1 and #2
+npm run bench -- --by cost,intelligence --where "cost<=0.02" --tiers --pick 1,2 --games 3
 ```
 
 When two or three models in a chosen group are similar (within `--tolerance`, default `0.05`, or sharing a category) on `--tie-at` (default `2`) or more characteristics, an algorithmic cascade (`--tie-method`, default `cascade`: `--tiebreak` keys -> weighted Borda count across `--by` -> Euclidean distance to the group's centroid -> deterministic seeded FNV-1a hash) decides their exact seat positions in `--players` and prints which step decided each pair. Run `npm run bench -- --help` for the complete reference.
@@ -194,6 +198,14 @@ Matches that were stopped early, or that the current version of the game no long
 ### Saved matches
 
 Each match is saved as a `.json` file in `bench-results/`, which git ignores. It holds the settings, final standings, every order, and each call's verbatim observation (question), full Chain-of-Thought reasoning trace, structured reasoning blocks, raw reply, tokens, cost and latency. It doesn't contain your API key. The web page replays the match from the saved orders, reconstructs observations for older match files saved before CoT capture, and warns you if the game has changed since and the replay ends differently.
+
+To delete saved matches (and automatically update `bench-results/index.json`), click the trash button next to any match on the webpage under `npm run dev` (on the start page, `#chains`, or `#analysis`), or run in the terminal:
+
+```bash
+npm run bench -- --delete latest --dry-run   # preview what would be deleted
+npm run bench -- --delete aborted            # remove all stopped-early matches
+npm run bench -- --delete <filename-or-substring>
+```
 
 ## Troubleshooting
 

@@ -750,6 +750,45 @@ describe('CLI integration, complete --help, and automatic --players handoff', ()
     expect(tierPick.kind).toBe('play');
     if (tierPick.kind === 'play') expect(tierPick.players).toHaveLength(3);
 
+    // Multi-pick: comma-separated, ranges, repeated --pick, and compound --every-combination ranges
+    const multiStandard = await run(['--by', 'cost,intelligence', '--pick', '1,2,3', '--dry-run']);
+    expect(multiStandard.kind).toBe('play');
+    if (multiStandard.kind === 'play') {
+      expect(multiStandard.matchups).toHaveLength(3);
+      expect(multiStandard.models.size).toBe(4);
+      expect(multiStandard.output).toContain('Selected 3 trios -> --players:');
+    }
+
+    const multiRange = await run(['--by', 'cost,intelligence', '--pick', '1..3', '--pick', '4', '--dry-run']);
+    expect(multiRange.kind).toBe('play');
+    if (multiRange.kind === 'play') {
+      expect(multiRange.matchups).toHaveLength(4);
+      expect(multiRange.matchups.map((m) => m.grouping?.pick)).toEqual([1, 2, 3, 4]);
+    }
+
+    const multiSweep = await run([
+      '--by',
+      'cost,intelligence',
+      '--every-combination',
+      '--pick',
+      '1.1,3.1..3',
+      '--dry-run',
+    ]);
+    expect(multiSweep.kind).toBe('play');
+    if (multiSweep.kind === 'play') {
+      expect(multiSweep.matchups).toHaveLength(4);
+      expect(multiSweep.matchups.map((m) => [m.grouping?.pick, m.grouping?.subPick ?? 1])).toEqual([
+        [1, 1],
+        [3, 1],
+        [3, 2],
+        [3, 3],
+      ]);
+    }
+
+    await expect(run(['--by', 'cost', '--pick', '3..1'])).rejects.toThrow('end must be >= start');
+    await expect(run(['--by', 'cost,intelligence', '--every-combination', '--pick', '1.1..2.3'])).rejects.toThrow(
+      'stay within one combination'
+    );
     await expect(run(['--players', 'baseline,baseline,bot', '--by', 'cost'])).rejects.toThrow('cannot be used together');
   });
 });

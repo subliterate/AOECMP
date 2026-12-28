@@ -35,7 +35,7 @@ import { SetupConsole } from './components/SetupConsole';
 import { DockTab, formatClock, TelemetryDock } from './components/TelemetryDock';
 import { VictoryModal } from './components/VictoryModal';
 import { CIVILIZATIONS } from './data/civilizations';
-import { createDefaultConfig } from './data/presets';
+import { COMPETITION_PRESETS, createDefaultConfig } from './data/presets';
 import { AGE_NAMES, AGE_ROMAN, getResourceBagTotal, UNIT_DEFS } from './engine/constants';
 import {
   createCouncilProposal,
@@ -94,8 +94,9 @@ export const App: React.FC = () => {
   const [buildState, setBuildState] = useState<PersistentBuildState>(() => loadBuildState());
   const [config, setConfig] = useState<CompetitionConfig>(() => {
     const b = loadBuildState();
+    const base = structuredClone(COMPETITION_PRESETS[0]?.config ?? createDefaultConfig());
     return {
-      ...createDefaultConfig(),
+      ...base,
       buildVersion: b.buildVersion,
       activeFeatures: [...b.activeFeatures],
     };

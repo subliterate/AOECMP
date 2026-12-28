@@ -6,7 +6,17 @@ import { createDefaultConfig } from '../data/presets';
 import { SIM_DT } from '../engine/simulation';
 import { baselinePolicy } from './baselinePolicy';
 import { Budget } from './budget';
-import { inspectSavedMatchFiles, resolveInspectFiles, shouldWriteHtmlDirectory, writeHtmlPagesOutput } from './chainCli';
+import {
+  assertSafeMatchFilename,
+  deleteSavedMatchFile,
+  deleteSavedMatchFiles,
+  inspectSavedMatchFiles,
+  rebuildBenchIndex,
+  resolveDeleteTargets,
+  resolveInspectFiles,
+  shouldWriteHtmlDirectory,
+  writeHtmlPagesOutput,
+} from './chainCli';
 import { planBenchCli } from './cliPlan';
 import {
   buildDecisionChains,
@@ -373,6 +383,28 @@ describe('Question -> Reasoning (CoT) -> Decision chains end-to-end', () => {
       const page1Html = readFileSync(htmlPages.pagePaths[0], 'utf8');
       expect(page1Html).toContain('href="index.html"');
       expect(page1Html).toContain('Next Match');
+
+      // Verify saved-match deletion, path-traversal protection, aborted filter, and index.json rebuild
+      const f3Aborted = join(dir, '2026-12-27T03-00-00-000Z-BENCH-1-aborted.json');
+      writeFileSync(f3Aborted, JSON.stringify({ ...saved, savedAt: '2026-12-27T03:00:00.000Z', aborted: 'Spending cap reached' }));
+      expect(rebuildBenchIndex(dir)).toHaveLength(3);
+
+      expect(() => assertSafeMatchFilename('index.json', dir)).toThrow('Refusing to delete');
+      expect(() => assertSafeMatchFilename('../secret.json', dir)).toThrow('Refusing to delete');
+      expect(() => assertSafeMatchFilename('nested/match.json', dir)).toThrow('Refusing to delete');
+      expect(() => assertSafeMatchFilename('notes.txt', dir)).toThrow('Refusing to delete');
+
+      expect(resolveDeleteTargets('aborted', dir)).toEqual(['2026-12-27T03-00-00-000Z-BENCH-1-aborted.json']);
+      expect(resolveDeleteTargets('latest', dir)).toEqual(['2026-12-27T03-00-00-000Z-BENCH-1-aborted.json']);
+
+      const delAborted = deleteSavedMatchFiles(resolveDeleteTargets('aborted', dir), dir);
+      expect(delAborted.deleted).toEqual(['2026-12-27T03-00-00-000Z-BENCH-1-aborted.json']);
+      expect(delAborted.remaining).toHaveLength(2);
+      expect(JSON.parse(readFileSync(join(dir, 'index.json'), 'utf8'))).toHaveLength(2);
+
+      const delOne = deleteSavedMatchFile('2026-12-27T01-00-00-000Z-BENCH-1-game1.json', dir);
+      expect(delOne.deleted).toBe('2026-12-27T01-00-00-000Z-BENCH-1-game1.json');
+      expect(delOne.remaining.map((m) => m.file)).toEqual(['2026-12-27T02-00-00-000Z-BENCH-1-game2.json']);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -440,6 +472,10 @@ describe('CLI chain inspection flags in planBenchCli', () => {
       chainOptions: { format: 'html-pages', outPath: 'reports/' },
     });
 
+    const deletePlan = await run(['--delete', 'aborted', '--dry-run']);
+    expect(deletePlan).toMatchObject({ kind: 'delete', target: 'aborted', dryRun: true });
+
+    await expect(run(['--delete', 'latest', '--players', 'baseline,baseline,bot'])).rejects.toThrow('cannot be combined');
     await expect(run(['--inspect', 'latest', '--players', 'baseline,baseline,bot'])).rejects.toThrow('cannot be combined');
   });
 });

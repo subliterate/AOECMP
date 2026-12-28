@@ -1,12 +1,15 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { CIVILIZATIONS } from '../data/civilizations';
 import { createDefaultConfig } from '../data/presets';
 import { CivId, CompetitionConfig } from '../engine/types';
 import { Budget } from './budget';
 import {
+  deleteSavedMatchFiles,
   inspectSavedMatchFiles,
+  rebuildBenchIndex,
   renderMatchChains,
+  resolveDeleteTargets,
   resolveInspectFiles,
   shouldWriteHtmlDirectory,
   writeChainsOutput,
@@ -17,7 +20,7 @@ import { playInProcess, runPool } from './matchProcess';
 import type { MatchResult } from './matchWorker';
 import { fetchKeyLimit, fetchModelList, fetchModels, worstCaseUsd } from './openrouter';
 import { SYSTEM_PROMPT } from './prompt';
-import { parseSavedMatch, SavedMatch, SavedMatchSummary } from './replay';
+import { SavedMatch } from './replay';
 
 function fail(message: string): never {
   console.error(message);
@@ -39,40 +42,24 @@ function benchConfig(seed: string, civ: CivId, minutes: number, players: string[
 
 /** The list the web page shows. Rebuilt from the folder each time, so deleted files drop out. */
 function writeIndex(): void {
-  const list = readdirSync('bench-results')
-    .filter((f) => f.endsWith('.json') && f !== 'index.json')
-    .sort()
-    .reverse()
-    .flatMap((file): SavedMatchSummary[] => {
-      try {
-        const m = parseSavedMatch(readFileSync(join('bench-results', file), 'utf8'));
-        const { savedAt, players, winner, aborted, spentUsd } = m;
-        const calls = m.calls ?? [];
-        const cotTurns = calls.filter((c) => typeof c.reasoning === 'string' && c.reasoning.trim().length > 0).length;
-        const reasoningTokens = calls.reduce((s, c) => s + (c.reasoningTokens ?? 0), 0);
-        return [
-          {
-            file,
-            savedAt,
-            players,
-            winner,
-            aborted,
-            spentUsd,
-            seconds: m.ticks * m.simDt,
-            cotTurns,
-            totalCalls: calls.length,
-            reasoningTokens,
-          },
-        ];
-      } catch {
-        return []; // Not a match this version can replay
-      }
-    });
-  writeFileSync(join('bench-results', 'index.json'), JSON.stringify(list, null, 1));
+  rebuildBenchIndex('bench-results');
 }
 
 async function main(): Promise<void> {
   const plan = await planBenchCli(process.argv.slice(2), () => fetchModelList(), (ids, effort) => fetchModels(ids, effort));
+  if (plan.kind === 'delete') {
+    const targets = resolveDeleteTargets(plan.target);
+    if (plan.dryRun) {
+      console.log(`Dry run — would delete ${targets.length} saved match${targets.length === 1 ? '' : 'es'} from bench-results/:`);
+      for (const f of targets) console.log(`  - ${f}`);
+      return;
+    }
+    const res = deleteSavedMatchFiles(targets);
+    console.log(`Deleted ${res.deleted.length} saved match${res.deleted.length === 1 ? '' : 'es'} from bench-results/:`);
+    for (const f of res.deleted) console.log(`  - ${f}`);
+    console.log(`Rebuilt bench-results/index.json (${res.remaining.length} saved match${res.remaining.length === 1 ? '' : 'es'} remaining).`);
+    return;
+  }
   if (plan.kind === 'chains') {
     const files = resolveInspectFiles(plan.target);
     if (shouldWriteHtmlDirectory(plan.chainOptions)) {
@@ -93,8 +80,9 @@ async function main(): Promise<void> {
   if (plan.output) console.log(plan.output);
   if (plan.kind !== 'play') return;
 
-  const { players, models, settings, grouping, chainOptions } = plan;
+  const { matchups, models, settings, chainOptions } = plan;
   const { maxUsd, games, parallel, minutes, every, effort, maxTokens, civ, seed: baseSeed, dryRun } = settings;
+  const totalMatches = matchups.length * games;
 
   for (const m of models.values()) {
     // About 1,000 tokens of game state on top of the rules
@@ -104,7 +92,13 @@ async function main(): Promise<void> {
     );
   }
   if (models.size > 0) {
-    console.log(`Up to ${Math.ceil((minutes * 60) / every)} decisions per model. Cap: $${maxUsd.toFixed(2)} for ${games === 1 ? 'the match' : `all ${games} matches together`}.`);
+    const matchScope =
+      matchups.length > 1
+        ? `all ${totalMatches} matches (${matchups.length} trios × ${games} game${games === 1 ? '' : 's'}) together`
+        : totalMatches === 1
+          ? 'the match'
+          : `all ${totalMatches} matches together`;
+    console.log(`Up to ${Math.ceil((minutes * 60) / every)} decisions per model. Cap: $${maxUsd.toFixed(2)} for ${matchScope}.`);
   }
   if (dryRun) return;
 
@@ -117,16 +111,30 @@ async function main(): Promise<void> {
   }
 
   const budget = new Budget(maxUsd);
-  const wins = new Map(players.map((p) => [p, 0]));
+  const wins = new Map([...new Set(matchups.flatMap((m) => m.players))].map((p) => [p, 0]));
   const failures: string[] = [];
   const savedFiles: string[] = [];
   let finished = 0;
 
-  const playGame = async (game: number): Promise<boolean> => {
-    // Every three games share a map, with each player taking each slot once
-    const lineup = [0, 1, 2].map((slot) => players[(slot + game) % 3]);
-    const seed = `${baseSeed}-${Math.floor(game / 3) + 1}`;
-    const title = `Match ${game + 1}/${games} on ${seed}: ${lineup.join(' vs ')}`;
+  interface ScheduledGame {
+    globalIdx: number;
+    trioIdx: number;
+    gameInTrio: number;
+  }
+  const schedule: ScheduledGame[] = [];
+  for (let trioIdx = 0; trioIdx < matchups.length; trioIdx++) {
+    for (let gameInTrio = 0; gameInTrio < games; gameInTrio++) {
+      schedule.push({ globalIdx: schedule.length, trioIdx, gameInTrio });
+    }
+  }
+
+  const playGame = async ({ globalIdx, trioIdx, gameInTrio }: ScheduledGame): Promise<boolean> => {
+    const matchup = matchups[trioIdx];
+    // Every three games of a trio share a map, with each player taking each slot once
+    const lineup = [0, 1, 2].map((slot) => matchup.players[(slot + gameInTrio) % 3]);
+    const seed = `${baseSeed}-${Math.floor(gameInTrio / 3) + 1}`;
+    const trioTag = matchups.length > 1 ? ` [Trio ${trioIdx + 1}/${matchups.length} ${matchup.label}]` : '';
+    const title = `Match ${globalIdx + 1}/${totalMatches}${trioTag} on ${seed}: ${lineup.join(' vs ')}`;
     console.log(`Started ${title}`);
     let result: MatchResult;
     try {
@@ -143,15 +151,28 @@ async function main(): Promise<void> {
         budget
       );
     } catch (e) {
-      failures.push(`Match ${game + 1}: ${e instanceof Error ? e.message : String(e)}`);
+      failures.push(`Match ${globalIdx + 1}${trioTag}: ${e instanceof Error ? e.message : String(e)}`);
       return false;
     }
 
     const { winner, aborted, victory, ticks, simDt } = result;
     const savedAt = new Date().toISOString();
     mkdirSync('bench-results', { recursive: true });
-    const file = join('bench-results', `${savedAt.replace(/[:.]/g, '-')}-${seed.replace(/[^\w-]/g, '_')}-game${game + 1}.json`);
-    const savedSettings = { effort, maxTokens, every, minutes, maxUsd, games, parallel, ...(grouping ? { grouping } : {}) };
+    const trioFilePart = matchups.length > 1 ? `-trio${trioIdx + 1}` : '';
+    const file = join(
+      'bench-results',
+      `${savedAt.replace(/[:.]/g, '-')}-${seed.replace(/[^\w-]/g, '_')}${trioFilePart}-game${gameInTrio + 1}.json`
+    );
+    const savedSettings = {
+      effort,
+      maxTokens,
+      every,
+      minutes,
+      maxUsd,
+      games,
+      parallel,
+      ...(matchup.grouping ? { grouping: matchup.grouping } : {}),
+    };
     const savedMatch: SavedMatch & Record<string, unknown> = { savedAt, settings: savedSettings, ...result };
     writeFileSync(file, JSON.stringify(savedMatch, null, 1));
     writeIndex();
@@ -168,15 +189,15 @@ async function main(): Promise<void> {
       console.log(`Inspect full CoT & decision chains: npm run chains -- ${basename(file)}`);
     }
     if (aborted) {
-      failures.push(`Match ${game + 1}: ${aborted}`);
+      failures.push(`Match ${globalIdx + 1}${trioTag}: ${aborted}`);
       return false;
     }
-    if (winner) wins.set(winner, wins.get(winner)! + 1);
+    if (winner) wins.set(winner, (wins.get(winner) ?? 0) + 1);
     finished++;
     return true;
   };
 
-  await runPool(Array.from({ length: games }, (_, i) => i), parallel, playGame);
+  await runPool(schedule, parallel, playGame);
 
   if (chainOptions && (chainOptions.outPath || chainOptions.format === 'html-pages') && savedFiles.length > 0) {
     if (shouldWriteHtmlDirectory(chainOptions)) {
@@ -189,8 +210,8 @@ async function main(): Promise<void> {
     }
   }
 
-  console.log(`\n${finished} of ${games} matches finished. Spent $${budget.spentUsd.toFixed(4)} of $${maxUsd.toFixed(2)}.`);
-  if (games > 1) console.log('Wins:', Object.fromEntries(wins));
+  console.log(`\n${finished} of ${totalMatches} matches finished. Spent $${budget.spentUsd.toFixed(4)} of $${maxUsd.toFixed(2)}.`);
+  if (totalMatches > 1) console.log('Wins:', Object.fromEntries(wins));
   console.log('To watch a match, run "npm run dev" and pick it under "Watch a saved match".');
   if (failures.length > 0) fail(`\nStopped early, because later matches would probably fail the same way.\n${failures.join('\n')}`);
 }

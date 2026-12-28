@@ -669,31 +669,65 @@ const CostBars: React.FC<{ paid: ModelSummary[] }> = ({ paid }) => {
 
 /* ---------- Matches ---------- */
 
-export const MatchTable: React.FC<{ games: GameRecord[]; onWatch: (file: string) => void }> = ({ games, onWatch }) => (
-  <div className="rounded-xl border border-slate-700/50 bg-[#10141e] overflow-auto max-h-[520px]">
-    <table className="w-full text-xs text-slate-200">
-      <thead>
-        <tr>{['Played', 'Map', 'First', 'Second', 'Third', 'Won by', 'Length', 'Cost', ''].map((h) => <th key={h} className="sticky top-0 bg-[#10141e] text-left font-medium text-slate-400 py-2 px-3">{h}</th>)}</tr>
-      </thead>
-      <tbody>
-        {[...games].reverse().map((g) => (
-          <tr key={g.file} className="border-t border-slate-800 hover:bg-slate-800/40">
-            <td className="py-1.5 px-3 whitespace-nowrap">{new Date(g.savedAt).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}</td>
-            <td className="py-1.5 px-3">{g.seed}</td>
-            {[...g.players].sort((a, b) => a.place - b.place).map((p) => <td key={p.slot} className="py-1.5 px-3"><span className="flex items-center gap-1.5 whitespace-nowrap"><Swatch name={p.name} />{shortName(p.name)}</span></td>)}
-            <td className="py-1.5 px-3 whitespace-nowrap">{g.reason ? REASONS[g.reason] : 'Stopped early'}</td>
-            <td className="py-1.5 px-3 tabular-nums">{clock(g.durationSec)}</td>
-            <td className="py-1.5 px-3 tabular-nums">${sum(g.players.flatMap((p) => p.replies.map((r) => r.costUsd))).toFixed(3)}</td>
-            <td className="py-1.5 px-3 whitespace-nowrap space-x-3">
-              <button onClick={() => onWatch(g.file)} className="text-sky-300 hover:text-sky-200 underline underline-offset-2 cursor-pointer">Watch</button>
-              <a href={`#chains/${encodeURIComponent(g.file)}`} className="text-amber-300 hover:text-amber-200 underline underline-offset-2">CoT</a>
-            </td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  </div>
-);
+export const MatchTable: React.FC<{
+  games: GameRecord[];
+  onWatch: (file: string) => void;
+  onDelete?: (file: string) => void;
+}> = ({ games, onWatch, onDelete }) => {
+  const [confirmFile, setConfirmFile] = useState<string | null>(null);
+  return (
+    <div className="rounded-xl border border-slate-700/50 bg-[#10141e] overflow-auto max-h-[520px]">
+      <table className="w-full text-xs text-slate-200">
+        <thead>
+          <tr>{['Played', 'Map', 'First', 'Second', 'Third', 'Won by', 'Length', 'Cost', ''].map((h) => <th key={h} className="sticky top-0 bg-[#10141e] text-left font-medium text-slate-400 py-2 px-3">{h}</th>)}</tr>
+        </thead>
+        <tbody>
+          {[...games].reverse().map((g) => (
+            <tr key={g.file} className="border-t border-slate-800 hover:bg-slate-800/40">
+              <td className="py-1.5 px-3 whitespace-nowrap">{new Date(g.savedAt).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}</td>
+              <td className="py-1.5 px-3">{g.seed}</td>
+              {[...g.players].sort((a, b) => a.place - b.place).map((p) => <td key={p.slot} className="py-1.5 px-3"><span className="flex items-center gap-1.5 whitespace-nowrap"><Swatch name={p.name} />{shortName(p.name)}</span></td>)}
+              <td className="py-1.5 px-3 whitespace-nowrap">{g.reason ? REASONS[g.reason] : 'Stopped early'}</td>
+              <td className="py-1.5 px-3 tabular-nums">{clock(g.durationSec)}</td>
+              <td className="py-1.5 px-3 tabular-nums">${sum(g.players.flatMap((p) => p.replies.map((r) => r.costUsd))).toFixed(3)}</td>
+              <td className="py-1.5 px-3 whitespace-nowrap space-x-3">
+                <button onClick={() => onWatch(g.file)} className="text-sky-300 hover:text-sky-200 underline underline-offset-2 cursor-pointer">Watch</button>
+                <a href={`#chains/${encodeURIComponent(g.file)}`} className="text-amber-300 hover:text-amber-200 underline underline-offset-2">CoT</a>
+                {onDelete &&
+                  (confirmFile === g.file ? (
+                    <>
+                      <button
+                        onClick={() => {
+                          setConfirmFile(null);
+                          onDelete(g.file);
+                        }}
+                        className="text-rose-300 hover:text-rose-200 font-bold underline underline-offset-2 cursor-pointer"
+                      >
+                        Confirm
+                      </button>
+                      <button
+                        onClick={() => setConfirmFile(null)}
+                        className="text-slate-400 hover:text-slate-200 cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      onClick={() => setConfirmFile(g.file)}
+                      className="text-rose-400/80 hover:text-rose-300 underline underline-offset-2 cursor-pointer"
+                    >
+                      Delete
+                    </button>
+                  ))}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+};
 
 export const Methods: React.FC<{ matches: number }> = ({ matches }) => (
   <div className="text-[13px] text-slate-300 leading-relaxed grid grid-cols-1 md:grid-cols-2 gap-x-10 gap-y-3 max-w-[1100px]">

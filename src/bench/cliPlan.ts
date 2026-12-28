@@ -48,6 +48,7 @@ USAGE
   npm run bench -- --by <characteristics> [grouping options] [match options] [chain options]
   npm run bench -- --characteristics [pool filter options]
   npm run bench -- --inspect [latest|all|<file-or-substring>] [chain options]
+  npm run bench -- --delete <file|substring|latest|aborted|all> [--dry-run]
   npm run chains -- [latest|all|<file-or-substring>] [chain options]
 
   Either name the three players yourself with --players, or describe what makes three models
@@ -94,6 +95,9 @@ REASONING & DECISION CHAIN OPTIONS (COT CAPTURE, CLI ANALYSIS & EXPORT)
   --full-question             include the verbatim Observation JSON prompt on every turn in text/markdown
   --raw-reply                 always include the raw model JSON reply on every turn in text/markdown
   --out, --chains-out <path>  write the formatted decision chains to a file on disk
+  --delete <target>           delete saved match file(s) from bench-results/ and rebuild index.json
+                              (<target>: filename, substring, "latest", "aborted", or "all";
+                              add --dry-run to preview which files would be deleted first)
 
 GROUPING OPTIONS (USER-CHOSEN PARAMETERS & COMBINATORIAL SEARCH)
   --by, --group-by <list>     comma-separated characteristics the 3 models should share.
@@ -136,9 +140,14 @@ GROUPING OPTIONS (USER-CHOSEN PARAMETERS & COMBINATORIAL SEARCH)
   --top <n>                   number of top candidate trios to display (default 1, or 5 with --list;
                               with --every-combination, shows top <n> trios for EACH combination;
                               with --tiers, caps how many tiers are printed)
-  --pick <n | c.r>            1-based trio index (from --top or --tiers), or <comb>[.<rank>] for
-                              --every-combination (e.g. --pick 7 or --pick 7.3), to promote
-                              automatically into --players (default 1 for standard --by)
+  --pick <spec>               one or more trios to promote automatically into --players (repeatable,
+                              comma-separated, and supports inclusive .. ranges):
+                                --pick 2                single trio (default 1 for standard --by)
+                                --pick 1,2,3            multiple trios played under one --max-usd cap
+                                --pick 1..5             inclusive range of trios 1 through 5
+                                --pick 7.1,7.2,7.3      multiple <comb>.<rank> picks (--every-combination)
+                                --pick 7.1..3           inclusive rank range 7.1, 7.2, 7.3
+                                --pick 1 --pick 4       repeated --pick flags also combine
   --tiers                     partition the filtered pool into disjoint (non-overlapping) 3-model
                               tiers from lowest to highest, refined by 2-opt swaps; can be combined
                               with --every-combination for disjoint tiers per combination
@@ -249,9 +258,12 @@ EXAMPLES
   # Group by cost, size, and Design Arena rank, breaking close positions by highest intelligence first
   npm run bench -- --by cost:2,size:1,arena-rank:1 --tiebreak intelligence:desc --dry-run
 
-  # Sweep all 2^3 - 1 = 7 subsets with 3 examples per subset, then dry-run subset #7's 2nd trio
+  # Sweep all 2^3 - 1 = 7 subsets with 3 examples per subset, then dry-run multiple trios at once
   npm run bench -- --by cost,size,intelligence --every-combination --top 3
-  npm run bench -- --by cost,size,intelligence --every-combination --pick 7.2 --dry-run
+  npm run bench -- --by cost,size,intelligence --every-combination --pick 7.1..3 --dry-run
+
+  # Anchor 1 model and play its top 3 comparable trios (3 rotated games each = 9 matches) under one $5 cap
+  npm run bench -- --by cost,intelligence --differ provider --with anthropic/claude-haiku-5.5 --pick 1,2,3 --games 3 --max-usd 5
 
   # Split budget models into disjoint tiers of 3 and play 3 rotated games with tier #2
   npm run bench -- --by cost,intelligence --where "cost<=0.02" --tiers
@@ -297,15 +309,26 @@ export interface GroupingMetadata {
   score: number;
 }
 
+export interface SelectedMatchup {
+  label: string;
+  players: string[];
+  grouping?: GroupingMetadata;
+}
+
 export type CliPlan =
   | { kind: 'help'; output: string }
   | { kind: 'inspect'; output: string }
   | { kind: 'chains'; target: string; chainOptions: ChainCliOptions; output: string }
+  | { kind: 'delete'; target: string; dryRun: boolean; output: string }
   | {
       kind: 'play';
+      /** First selected trio's players (preserved for single-trio callers) */
       players: string[];
+      /** All selected trios to play (length 1 normally, >1 when multi-pick is used) */
+      matchups: SelectedMatchup[];
       models: Map<string, ModelInfo>;
       settings: MatchSettings;
+      /** First selected trio's grouping metadata (preserved for single-trio callers) */
       grouping?: GroupingMetadata;
       chainOptions?: ChainCliOptions;
       output: string;
@@ -319,19 +342,91 @@ function positive(name: string, value: string, whole = false): number {
   return n;
 }
 
-function parsePick(value: string, allowCompound: boolean): { main: number; sub: number } {
-  const parts = value.trim().split(/[.:-]/);
+interface PickSpec {
+  main: number;
+  sub: number;
+}
+
+function parseSinglePickToken(token: string, allowCompound: boolean): PickSpec[] {
+  const trimmed = token.trim();
+  if (!trimmed) throw new Error('--pick cannot contain an empty entry');
+
+  // Inclusive range with ".." (e.g. "1..5", "7.1..3", or "7.1..7.3")
+  if (trimmed.includes('..')) {
+    const bounds = trimmed.split('..');
+    if (bounds.length !== 2 || !bounds[0].trim() || !bounds[1].trim()) {
+      throw new Error(`Invalid --pick range "${trimmed}" (use e.g. 1..5 or 7.1..3)`);
+    }
+    const left = bounds[0].trim();
+    const right = bounds[1].trim();
+    const leftParts = left.split(/[.:-]/);
+    const rightParts = right.split(/[.:-]/);
+
+    if (allowCompound && leftParts.length === 2) {
+      const comb = positive('pick', leftParts[0], true);
+      const startSub = positive('pick', leftParts[1], true);
+      let endSub: number;
+      if (rightParts.length === 1) {
+        endSub = positive('pick', rightParts[0], true);
+      } else if (rightParts.length === 2) {
+        const rightComb = positive('pick', rightParts[0], true);
+        if (rightComb !== comb) {
+          throw new Error(`Invalid --pick range "${trimmed}": compound ranges must stay within one combination (e.g. ${comb}.${startSub}..${rightParts[1]})`);
+        }
+        endSub = positive('pick', rightParts[1], true);
+      } else {
+        throw new Error(`Invalid --pick range "${trimmed}"`);
+      }
+      if (endSub < startSub) throw new Error(`Invalid --pick range "${trimmed}": end must be >= start`);
+      const out: PickSpec[] = [];
+      for (let s = startSub; s <= endSub; s++) out.push({ main: comb, sub: s });
+      return out;
+    }
+
+    if (leftParts.length === 1 && rightParts.length === 1) {
+      const start = positive('pick', leftParts[0], true);
+      const end = positive('pick', rightParts[0], true);
+      if (end < start) throw new Error(`Invalid --pick range "${trimmed}": end must be >= start`);
+      const out: PickSpec[] = [];
+      for (let m = start; m <= end; m++) out.push({ main: m, sub: 1 });
+      return out;
+    }
+
+    throw new Error(
+      allowCompound
+        ? `Invalid --pick range "${trimmed}" (use e.g. 1..5 or 7.1..3)`
+        : `Invalid --pick range "${trimmed}" (use e.g. 1..5)`
+    );
+  }
+
+  const parts = trimmed.split(/[.:-]/);
   if (allowCompound && parts.length === 2) {
-    return { main: positive('pick', parts[0], true), sub: positive('pick', parts[1], true) };
+    return [{ main: positive('pick', parts[0], true), sub: positive('pick', parts[1], true) }];
   }
   if (parts.length !== 1) {
     throw new Error(
       allowCompound
-        ? '--pick must be <combination> or <combination>.<rank> (such as 7 or 7.2)'
-        : '--pick must be a positive whole number'
+        ? '--pick items must be <combination>, <combination>.<rank>, or a range (such as 7, 7.2, 7.1..3)'
+        : '--pick items must be positive whole numbers or ranges (such as 2, 1,2,3, or 1..5)'
     );
   }
-  return { main: positive('pick', parts[0], true), sub: 1 };
+  return [{ main: positive('pick', parts[0], true), sub: 1 }];
+}
+
+function parsePicks(rawValues: string[], allowCompound: boolean): PickSpec[] {
+  const tokens = splitCsv(rawValues);
+  if (tokens.length === 0) throw new Error('--pick requires at least one trio index');
+  const seen = new Set<string>();
+  const picks: PickSpec[] = [];
+  for (const token of tokens) {
+    for (const p of parseSinglePickToken(token, allowCompound)) {
+      const key = `${p.main}.${p.sub}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      picks.push(p);
+    }
+  }
+  return picks;
 }
 
 function unitInterval(name: string, value: string): number {
@@ -481,8 +576,9 @@ export async function planBenchCli(
       seed: { type: 'string', default: 'BENCH' },
       'dry-run': { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
-      // Chain capture / inspection options
+      // Chain capture / inspection / management options
       inspect: { type: 'string' },
+      delete: { type: 'string' },
       chains: { type: 'boolean', default: false },
       'print-chains': { type: 'boolean', default: false },
       format: { type: 'string', default: 'text' },
@@ -512,7 +608,7 @@ export async function planBenchCli(
       tiebreak: { type: 'string' },
       'tie-seed': { type: 'string' },
       top: { type: 'string' },
-      pick: { type: 'string' },
+      pick: { type: 'string', multiple: true },
       tiers: { type: 'boolean', default: false },
       'every-combination': { type: 'boolean', default: false },
       list: { type: 'boolean', default: false },
@@ -558,6 +654,17 @@ export async function planBenchCli(
   if (values.by && values['group-by']) throw new Error('Pass either --by or --group-by, not both');
   const byText = values.by ?? values['group-by'];
   const hasGroupingMode = Boolean(byText || values.tiers || values['every-combination'] || values.list);
+
+  // Saved-match deletion mode (`--delete <target> [--dry-run]`)
+  if (values.delete !== undefined) {
+    if (values.players || hasGroupingMode || values.characteristics || values.inspect !== undefined) {
+      throw new Error('--delete cannot be combined with --players, --by, --characteristics, or --inspect');
+    }
+    if (positionals.length > 0) {
+      throw new Error(`Unexpected extra argument "${positionals[0]}"`);
+    }
+    return { kind: 'delete', target: values.delete, dryRun: Boolean(values['dry-run']), output: '' };
+  }
 
   // Saved-match chain inspection mode (`--inspect [target]` or standalone `--chains`)
   if (values.inspect !== undefined || (printChains && !values.players && !hasGroupingMode && !values.characteristics)) {
@@ -610,7 +717,15 @@ export async function planBenchCli(
     if (players.length !== 3 || players.some((p) => !p)) throw new Error('--players needs exactly three names separated by commas');
     const modelIds = players.filter((p) => p !== 'baseline' && p !== 'bot');
     const models = modelIds.length > 0 ? await loadModelsById(modelIds, values.effort) : new Map<string, ModelInfo>();
-    return { kind: 'play', players, models, settings, chainOptions, output: '' };
+    return {
+      kind: 'play',
+      players,
+      matchups: [{ label: 'Direct --players', players }],
+      models,
+      settings,
+      chainOptions,
+      output: '',
+    };
   }
 
   // Grouping or characteristic-discovery mode
@@ -621,7 +736,7 @@ export async function planBenchCli(
   const tolerance = unitInterval('tolerance', values.tolerance);
   const maxSpread = values['max-spread'] !== undefined ? unitInterval('max-spread', values['max-spread']) : null;
   const tieAt = positive('tie-at', values['tie-at'], true);
-  const parsedPick = values.pick !== undefined ? parsePick(values.pick, values['every-combination']) : undefined;
+  const parsedPicks = values.pick && values.pick.length > 0 ? parsePicks(values.pick, values['every-combination']) : undefined;
   const explicitTop = values.top !== undefined ? positive('top', values.top, true) : undefined;
   const requestedTop = explicitTop ?? (values.list ? 5 : 1);
   const withIds = splitCsv(values.with ?? []);
@@ -654,13 +769,17 @@ export async function planBenchCli(
   const overlap = differ.find((k) => by.some((w) => w.key === k));
   if (overlap) throw new Error(`Characteristic "${overlap}" cannot be in both --by (alike) and --differ (different)`);
   const tiebreak = values.tiebreak ? parseTiebreakList(chars, values.tiebreak) : [];
-  const chosenPick = parsedPick?.main ?? 1;
-  const chosenSubPick = parsedPick?.sub ?? 1;
+  const activePicks: PickSpec[] = parsedPicks ?? [{ main: 1, sub: 1 }];
+  const maxMainPick = Math.max(...activePicks.map((p) => p.main));
+  const maxSubPick = Math.max(...activePicks.map((p) => p.sub));
   const top = values['every-combination']
-    ? Math.max(requestedTop, chosenSubPick)
+    ? Math.max(requestedTop, maxSubPick)
     : values.tiers
       ? requestedTop
-      : Math.max(requestedTop, chosenPick);
+      : Math.max(requestedTop, maxMainPick);
+
+  const isPicked = (main: number, sub = 1): boolean =>
+    Boolean(parsedPicks?.some((p) => p.main === main && p.sub === sub));
 
   const groupOpts: GroupOptions = {
     by,
@@ -678,34 +797,58 @@ export async function planBenchCli(
     top,
   };
 
-  const finalizeSelection = (
-    chosen: Group,
-    activeBy: Weighted[],
-    mode: GroupingMetadata['mode'],
-    pickIndex: number,
-    lines: string[],
-    subPickIndex?: number
-  ): CliPlan => {
-    const players = chosen.members.map((m) => m.id);
-    lines.push('', `Selected --players: ${players.join(',')}`);
+  interface ChosenEntry {
+    label: string;
+    group: Group;
+    activeBy: Weighted[];
+    mode: GroupingMetadata['mode'];
+    pickIndex: number;
+    subPickIndex?: number;
+  }
+
+  const finalizeSelections = (entries: ChosenEntry[], lines: string[]): CliPlan => {
+    const matchups: SelectedMatchup[] = entries.map((e) => {
+      const players = e.group.members.map((m) => m.id);
+      const grouping: GroupingMetadata = {
+        mode: e.mode,
+        pick: e.pickIndex,
+        ...(e.subPickIndex !== undefined && e.subPickIndex > 1 ? { subPick: e.subPickIndex } : {}),
+        by: e.activeBy.map(formatWeighted),
+        differ,
+        where: whereConds,
+        scale,
+        combine,
+        tolerance,
+        tieAt,
+        tieMethod,
+        tiebreak: tiebreak.map((t) => `${t.key}${t.desc ? ':desc' : ''}`),
+        score: Number(e.group.score.toFixed(6)),
+      };
+      return { label: e.label, players, grouping };
+    });
+
+    if (matchups.length === 1) {
+      lines.push('', `Selected --players: ${matchups[0].players.join(',')}`);
+    } else {
+      lines.push('', `Selected ${matchups.length} trios -> --players:`);
+      matchups.forEach((m, i) => {
+        lines.push(`  [${i + 1}] ${m.label}: ${m.players.join(',')}`);
+      });
+    }
+
     if (values.list) return { kind: 'inspect', output: lines.join('\n') };
-    const models = checkModels(catalog, players, values.effort);
-    const grouping: GroupingMetadata = {
-      mode,
-      pick: pickIndex,
-      ...(subPickIndex !== undefined && subPickIndex > 1 ? { subPick: subPickIndex } : {}),
-      by: activeBy.map(formatWeighted),
-      differ,
-      where: whereConds,
-      scale,
-      combine,
-      tolerance,
-      tieAt,
-      tieMethod,
-      tiebreak: tiebreak.map((t) => `${t.key}${t.desc ? ':desc' : ''}`),
-      score: Number(chosen.score.toFixed(6)),
+    const allPlayerIds = [...new Set(matchups.flatMap((m) => m.players))];
+    const models = checkModels(catalog, allPlayerIds, values.effort);
+    return {
+      kind: 'play',
+      players: matchups[0].players,
+      matchups,
+      models,
+      settings,
+      grouping: matchups[0].grouping,
+      chainOptions,
+      output: lines.join('\n'),
     };
-    return { kind: 'play', players, models, settings, grouping, chainOptions, output: lines.join('\n') };
   };
 
   if (values['every-combination'] && values.tiers) {
@@ -723,36 +866,40 @@ export async function planBenchCli(
         lines.push(`#${n} [${comboName}]  no valid group of 3 (${row.result.poolSize} comparable models)`);
         return;
       }
-      const limit = explicitTop ? Math.min(allTiers.length, Math.max(explicitTop, parsedPick?.main === n ? chosenSubPick : 0)) : allTiers.length;
+      const pickedSubForRow = Math.max(0, ...(parsedPicks ?? []).filter((p) => p.main === n).map((p) => p.sub));
+      const limit = explicitTop ? Math.min(allTiers.length, Math.max(explicitTop, pickedSubForRow)) : allTiers.length;
       lines.push(`#${n} [${comboName}] — ${allTiers.length} disjoint tier${allTiers.length === 1 ? '' : 's'} across ${row.result.poolSize} models`);
       allTiers.slice(0, limit).forEach((g, tIdx) => {
         const rank = tIdx + 1;
-        const selected = parsedPick?.main === n && chosenSubPick === rank && !values.list;
+        const selected = isPicked(n, rank) && !values.list;
         lines.push(...formatGroupBlock(`  #${n}.${rank}`, g, chars, groupOpts, selected, row.by));
       });
       if (allTiers.length > limit) {
         lines.push(`  ... ${allTiers.length - limit} more tier${allTiers.length - limit === 1 ? '' : 's'} (raise --top or omit --top to list all)`);
       }
     });
-    if (!parsedPick) {
-      lines.push('', `Add --pick <1..${rows.length}>.<tier> (for example --pick ${rows.length}.1) to promote any tier directly into --players.`);
+    if (!parsedPicks) {
+      lines.push('', `Add --pick <1..${rows.length}>.<tier> (e.g. --pick ${rows.length}.1 or --pick ${rows.length}.1,2) to promote tier(s) directly into --players.`);
       return { kind: 'inspect', output: lines.join('\n') };
     }
-    if (chosenPick > rows.length) throw new Error(`--pick ${chosenPick} is out of range; there are ${rows.length} combinations`);
-    const pickedRow = rows[chosenPick - 1];
-    if (chosenSubPick > pickedRow.result.tiers.length) {
-      throw new Error(
-        `--pick ${chosenPick}.${chosenSubPick} is out of range; combination #${chosenPick} formed ${pickedRow.result.tiers.length} tiers`
-      );
-    }
-    return finalizeSelection(
-      pickedRow.result.tiers[chosenSubPick - 1],
-      pickedRow.by,
-      'every-combination-tiers',
-      chosenPick,
-      lines,
-      chosenSubPick
-    );
+    const chosenEntries: ChosenEntry[] = parsedPicks.map((p) => {
+      if (p.main > rows.length) throw new Error(`--pick ${p.main} is out of range; there are ${rows.length} combinations`);
+      const pickedRow = rows[p.main - 1];
+      if (p.sub > pickedRow.result.tiers.length) {
+        throw new Error(
+          `--pick ${p.main}.${p.sub} is out of range; combination #${p.main} formed ${pickedRow.result.tiers.length} tiers`
+        );
+      }
+      return {
+        label: `#${p.main}.${p.sub}`,
+        group: pickedRow.result.tiers[p.sub - 1],
+        activeBy: pickedRow.by,
+        mode: 'every-combination-tiers',
+        pickIndex: p.main,
+        subPickIndex: p.sub,
+      };
+    });
+    return finalizeSelections(chosenEntries, lines);
   }
 
   if (values['every-combination']) {
@@ -770,38 +917,48 @@ export async function planBenchCli(
       if (!groups.length) {
         lines.push(`#${n} [${comboName}]  no valid group of 3 (${row.result.poolSize} comparable models)`);
       } else if (!multi) {
-        const selected = parsedPick?.main === n && chosenSubPick === 1 && !values.list;
+        const selected = isPicked(n, 1) && !values.list;
         lines.push(...formatGroupBlock(`#${n} [${comboName}]`, groups[0], chars, groupOpts, selected, row.by));
       } else {
         lines.push(`#${n} [${comboName}] — top ${groups.length} of ${row.result.possible.toLocaleString('en-US')} combinations (${row.result.poolSize} models)`);
         groups.forEach((g, gIdx) => {
           const rank = gIdx + 1;
-          const selected = parsedPick?.main === n && chosenSubPick === rank && !values.list;
+          const selected = isPicked(n, rank) && !values.list;
           lines.push(...formatGroupBlock(`  #${n}.${rank}`, g, chars, groupOpts, selected, row.by));
         });
       }
     });
-    if (!parsedPick) {
+    if (!parsedPicks) {
       const hint = multi
-        ? `Add --pick <1..${rows.length}>.<1..${top}> (for example --pick ${rows.length}.2) to promote any trio directly into --players (add --dry-run to check prices).`
-        : `Add --top <n> for more trios per combination, --tiers for non-overlapping tiers, or --pick <1..${rows.length}>[.<rank>] to promote one into --players.`;
+        ? `Add --pick <1..${rows.length}>.<1..${top}> (e.g. --pick ${rows.length}.1..3 or --pick ${rows.length}.1,${rows.length}.2) to promote trio(s) directly into --players.`
+        : `Add --top <n> for more trios per combination, --tiers for non-overlapping tiers, or --pick <1..${rows.length}>[.<rank>] (comma-separated or .. ranges) to play one or more.`;
       lines.push('', hint);
       return { kind: 'inspect', output: lines.join('\n') };
     }
-    if (chosenPick > rows.length) throw new Error(`--pick ${chosenPick} is out of range; there are ${rows.length} combinations`);
-    const pickedRow = rows[chosenPick - 1];
-    const chosen = pickedRow.result.groups[chosenSubPick - 1];
-    if (!chosen) {
-      throw new Error(
-        `Combination #${chosenPick} (${pickedRow.by.map(formatWeighted).join(' + ')}) has only ${pickedRow.result.groups.length} valid group${pickedRow.result.groups.length === 1 ? '' : 's'}`
-      );
-    }
-    return finalizeSelection(chosen, pickedRow.by, 'every-combination', chosenPick, lines, chosenSubPick);
+    const chosenEntries: ChosenEntry[] = parsedPicks.map((p) => {
+      if (p.main > rows.length) throw new Error(`--pick ${p.main} is out of range; there are ${rows.length} combinations`);
+      const pickedRow = rows[p.main - 1];
+      const chosen = pickedRow.result.groups[p.sub - 1];
+      if (!chosen) {
+        throw new Error(
+          `Combination #${p.main} (${pickedRow.by.map(formatWeighted).join(' + ')}) has only ${pickedRow.result.groups.length} valid group${pickedRow.result.groups.length === 1 ? '' : 's'}`
+        );
+      }
+      return {
+        label: p.sub > 1 || multi ? `#${p.main}.${p.sub}` : `#${p.main}`,
+        group: chosen,
+        activeBy: pickedRow.by,
+        mode: 'every-combination',
+        pickIndex: p.main,
+        subPickIndex: p.sub,
+      };
+    });
+    return finalizeSelections(chosenEntries, lines);
   }
 
   if (values.tiers) {
     const tr: TierResult = splitIntoTiers(pool.entries, chars, groupOpts);
-    const limit = explicitTop ? Math.min(tr.tiers.length, Math.max(explicitTop, parsedPick ? chosenPick : 0)) : tr.tiers.length;
+    const limit = explicitTop ? Math.min(tr.tiers.length, Math.max(explicitTop, parsedPicks ? maxMainPick : 0)) : tr.tiers.length;
     const lines: string[] = [
       formatPoolSteps(pool, tr.dropped),
       `Partitioned ${tr.poolSize} comparable models into ${tr.tiers.length} disjoint tiers of 3 on ${by.map(formatWeighted).join(', ')}.`,
@@ -810,7 +967,7 @@ export async function planBenchCli(
     if (!tr.tiers.length) throw new Error('Could not form any valid group of 3 with these parameters');
     tr.tiers.slice(0, limit).forEach((g, idx) => {
       const n = idx + 1;
-      lines.push(...formatGroupBlock(`Tier ${n}`, g, chars, groupOpts, parsedPick?.main === n && !values.list));
+      lines.push(...formatGroupBlock(`Tier ${n}`, g, chars, groupOpts, isPicked(n) && !values.list));
     });
     if (tr.tiers.length > limit) {
       lines.push(`... ${tr.tiers.length - limit} more tier${tr.tiers.length - limit === 1 ? '' : 's'} (omit --top to list all ${tr.tiers.length})`);
@@ -818,12 +975,21 @@ export async function planBenchCli(
     if (tr.leftOut.length) {
       lines.push(`Left out (${tr.leftOut.length}): ${tr.leftOut.map((e) => e.id).join(', ')}`);
     }
-    if (!parsedPick) {
-      lines.push('', `Add --pick <1..${tr.tiers.length}> to promote any tier directly into --players (add --dry-run to check prices).`);
+    if (!parsedPicks) {
+      lines.push('', `Add --pick <1..${tr.tiers.length}> (e.g. --pick 1,2 or --pick 1..3) to promote tier(s) directly into --players.`);
       return { kind: 'inspect', output: lines.join('\n') };
     }
-    if (chosenPick > tr.tiers.length) throw new Error(`--pick ${chosenPick} is out of range; only ${tr.tiers.length} tiers were formed`);
-    return finalizeSelection(tr.tiers[chosenPick - 1], by, 'tiers', chosenPick, lines);
+    const chosenEntries: ChosenEntry[] = parsedPicks.map((p) => {
+      if (p.main > tr.tiers.length) throw new Error(`--pick ${p.main} is out of range; only ${tr.tiers.length} tiers were formed`);
+      return {
+        label: `Tier ${p.main}`,
+        group: tr.tiers[p.main - 1],
+        activeBy: by,
+        mode: 'tiers',
+        pickIndex: p.main,
+      };
+    });
+    return finalizeSelections(chosenEntries, lines);
   }
 
   const res: GroupResult = findGroups(pool.entries, chars, groupOpts);
@@ -837,13 +1003,23 @@ export async function planBenchCli(
       `No group of 3 models satisfied these constraints (${res.poolSize} comparable models after filtering). Try relaxing --where, --differ, or --max-spread.`
     );
   }
-  if (chosenPick > res.groups.length) {
-    throw new Error(`--pick ${chosenPick} is out of range; only ${res.groups.length} valid group${res.groups.length === 1 ? '' : 's'} found`);
-  }
-  const shown = res.groups.slice(0, Math.max(requestedTop, chosenPick));
+  const chosenEntries: ChosenEntry[] = activePicks.map((p) => {
+    if (p.main > res.groups.length) {
+      throw new Error(`--pick ${p.main} is out of range; only ${res.groups.length} valid group${res.groups.length === 1 ? '' : 's'} found`);
+    }
+    return {
+      label: `#${p.main}`,
+      group: res.groups[p.main - 1],
+      activeBy: by,
+      mode: 'top',
+      pickIndex: p.main,
+    };
+  });
+  const shown = res.groups.slice(0, Math.max(requestedTop, maxMainPick));
   shown.forEach((g, idx) => {
     const n = idx + 1;
-    lines.push(...formatGroupBlock(`#${n}`, g, chars, groupOpts, n === chosenPick));
+    const selected = parsedPicks ? isPicked(n) : n === 1;
+    lines.push(...formatGroupBlock(`#${n}`, g, chars, groupOpts, selected));
   });
-  return finalizeSelection(res.groups[chosenPick - 1], by, 'top', chosenPick, lines);
+  return finalizeSelections(chosenEntries, lines);
 }
