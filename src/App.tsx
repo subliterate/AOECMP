@@ -29,6 +29,7 @@ import {
 import { Replay, SavedMatch } from './bench/replay';
 import { soundEngine } from './audio/soundEngine';
 import { BattlefieldCanvas } from './components/BattlefieldCanvas';
+import { HomeStatsReport } from './components/HomeStatsReport';
 import { ProviderLogo } from './components/ProviderLogo';
 import { SavedMatches } from './components/SavedMatches';
 import { SetupConsole } from './components/SetupConsole';
@@ -86,6 +87,7 @@ const STANCE_BADGE: Record<string, string> = {
 export const App: React.FC = () => {
   const initialRoute = parseHashRoute();
   const [view, setView] = useState<'setup' | 'arena' | 'analysis' | 'chains'>(initialRoute.view);
+  const [savedMatchesVersion, setSavedMatchesVersion] = useState(0);
   const [chainsTarget, setChainsTarget] = useState<{
     match: SavedMatch | null;
     file: string | null;
@@ -564,7 +566,12 @@ export const App: React.FC = () => {
   if (view === 'setup') {
     return (
       <div className="min-h-screen pb-10">
-        <SavedMatches onWatch={handleWatch} onReadChains={handleOpenChainsFile} />
+        <SavedMatches
+          onWatch={handleWatch}
+          onReadChains={handleOpenChainsFile}
+          onChanged={() => setSavedMatchesVersion((v) => v + 1)}
+        />
+        <HomeStatsReport refreshKey={savedMatchesVersion} />
         <SetupConsole
           config={config}
           buildState={buildState}

@@ -31,6 +31,7 @@ export interface SectionProps {
   metric: string;
   setMetric: (key: string) => void;
   onWatch: (file: string) => void;
+  onInspectModel?: (name: string) => void;
 }
 
 export const pct = (v: number) => `${Math.round(v * 100)}%`;
@@ -180,29 +181,35 @@ export const Results: React.FC<SectionProps> = ({ games, names, models }) => {
 type SeriesKey = keyof Pick<PlayerSeries, 'score' | 'army' | 'villagers' | 'gathered' | 'kills' | 'age'>;
 const SERIES_LABEL: Record<SeriesKey, string> = { score: 'Score', army: 'Army value', villagers: 'Villagers', gathered: 'Resources gathered', kills: 'Kills', age: 'Age' };
 
-export const Unfolding: React.FC<SectionProps> = ({ games, names }) => {
+export const Unfolding: React.FC<SectionProps> = ({ games, names, models }) => {
   const id = useIdentity();
   const [key, setKey] = useState<SeriesKey>('army');
   const [lead, setLead] = useState<LeadKey>('score');
+  const [cap, setCap] = useState<'top6' | 'top10' | 'all'>(names.length > 8 ? 'top6' : 'all');
+  const rankedNames = useMemo(() => models.map((m) => m.name).filter((n) => names.includes(n)), [models, names]);
+  const shownNames = useMemo(
+    () => (cap === 'all' ? rankedNames : rankedNames.slice(0, cap === 'top6' ? 6 : 10)),
+    [rankedNames, cap]
+  );
   const lines = useMemo(() => {
     // Stop where fewer than half of the matches are still running: beyond it only unusual matches remain
     const end = quantile(games.map((g) => g.durationSec), 0.5);
-    return names.map((name) => ({
+    return shownNames.map((name) => ({
       name,
       points: Array.from({ length: Math.floor(end / SAMPLE_SEC) + 1 }, (_, i) => {
         const v = entriesOf(games).filter((e) => e.player.name === name).map((e) => e.player.series[key][i]).filter((x) => x !== undefined);
         return { x: i * SAMPLE_SEC, y: median(v), low: quantile(v, 0.25), high: quantile(v, 0.75), n: v.length };
       }).filter((p) => p.n > 0),
     }));
-  }, [games, names, key]);
+  }, [games, shownNames, key]);
   const survival = useMemo(
-    () => names.map((name) => {
+    () => shownNames.map((name) => {
       const mine = entriesOf(games).filter((e) => e.player.name === name);
       const curve = kaplanMeier(mine.map((e) => ({ time: e.player.eliminatedSec ?? e.game.durationSec, event: e.player.eliminatedSec !== null })));
       const last = Math.max(...mine.map((e) => e.player.eliminatedSec ?? e.game.durationSec));
       return { name, points: [...curve.map((c) => ({ x: c.time, y: c.survival })), { x: last, y: curve[curve.length - 1].survival }] };
     }),
-    [games, names]
+    [games, shownNames]
   );
   const survivalP = useMemo(() => survivalTest(games), [games]);
   const curve = useMemo(() => leadCurve(games, lead).filter((c) => c.n > 0), [games, lead]);
@@ -214,11 +221,27 @@ export const Unfolding: React.FC<SectionProps> = ({ games, names }) => {
         className="lg:col-span-2"
         title={`${SERIES_LABEL[key]} during the match`}
         note="Lines show the typical match (median). Shading covers the middle half of matches. Ends where half of the matches are already over."
-        controls={<Segmented label="Measure" value={key} onChange={setKey} options={(Object.keys(SERIES_LABEL) as SeriesKey[]).map((k) => ({ id: k, label: SERIES_LABEL[k] }))} />}
-        table={{ head: ['Game time', ...names.map(shortName)], rows: (lines[0]?.points ?? []).filter((_, i) => i % 6 === 0).map((p, i) => [clock(p.x), ...lines.map((l) => (l.points[i * 6] ? compact(l.points[i * 6].y) : '–'))]) }}
+        controls={
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Segmented label="Measure" value={key} onChange={setKey} options={(Object.keys(SERIES_LABEL) as SeriesKey[]).map((k) => ({ id: k, label: SERIES_LABEL[k] }))} />
+            {names.length > 6 && (
+              <Segmented
+                label="Models shown"
+                value={cap}
+                onChange={setCap}
+                options={[
+                  { id: 'top6', label: 'Top 6 by Elo' },
+                  ...(names.length > 10 ? [{ id: 'top10' as const, label: 'Top 10' }] : []),
+                  { id: 'all', label: `All ${names.length}` },
+                ]}
+              />
+            )}
+          </div>
+        }
+        table={{ head: ['Game time', ...shownNames.map(shortName)], rows: (lines[0]?.points ?? []).filter((_, i) => i % 6 === 0).map((p, i) => [clock(p.x), ...lines.map((l) => (l.points[i * 6] ? compact(l.points[i * 6].y) : '–'))]) }}
       >
         <LineChart series={lines} xFormat={clock} yFormat={compact} xLabel="Game time" height={300} yMax={key === 'age' ? 4 : undefined} />
-        <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-300">{names.map((n) => <span key={n} className="flex items-center gap-1.5" style={{ opacity: id.fade(n) }}><Swatch name={n} />{shortName(n)}</span>)}</div>
+        <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-300">{shownNames.map((n) => <span key={n} className="flex items-center gap-1.5" style={{ opacity: id.fade(n) }}><Swatch name={n} />{shortName(n)}</span>)}</div>
       </Card>
 
       <Card
@@ -285,7 +308,7 @@ export const Reasons: React.FC<SectionProps> = ({ games, names, stats, leaveOut,
         className="lg:col-span-6"
         title="What goes with finishing well"
         note={<>Dots compare players within the same match. Diamonds compare each model only with itself, across its own matches, which removes the effect of one model simply being better. Filled marks are unlikely to be luck, after correcting for testing {stats.length} measures. Click a row to explore it.</>}
-        table={{ head: ['Measure', 'Link', 'q', 'Same-model link', 'q'], rows: links.map((s) => [s.metric.label, s.link.toFixed(2), s.linkQ.toFixed(3), s.ownLink?.toFixed(2) ?? '–', s.ownLink === null ? '–' : s.ownQ.toFixed(3)]) }}
+        table={{ head: ['Measure', 'Link', 'q', 'Same-model link', 'q', 'Kruskal-Wallis q'], rows: links.map((s) => [s.metric.label, s.link.toFixed(2), s.linkQ.toFixed(3), s.ownLink?.toFixed(2) ?? '–', s.ownLink === null ? '–' : s.ownQ.toFixed(3), s.kwQ.toFixed(3)]) }}
       >
         {links.length === 0 ? <Empty /> : (
           <LinkChart
@@ -736,6 +759,7 @@ export const Methods: React.FC<{ matches: number }> = ({ matches }) => (
     <p><strong className="text-slate-100">p and q values.</strong> p is the chance of a difference at least this large if there were no real one. Testing many measures finds some by luck, so q corrects for that (Benjamini-Hochberg); comparisons between pairs of models use the stricter Holm correction. Below 0.05 is called unlikely to be luck.</p>
     <p><strong className="text-slate-100">A link is not a cause.</strong> Winning also produces large armies and many kills. Measures from the first {EARLY_SEC / 60} minutes and standing orders are better candidates for a cause, but only changing one thing and replaying new matches can prove it.</p>
     <p><strong className="text-slate-100">Finishing order.</strong> First is the winner. Survivors follow by score, then eliminated players by how long they lasted. Being ignored by rivals therefore helps a player's place.</p>
+    <p><strong className="text-slate-100">Model dossiers &amp; tournament ratings.</strong> Plackett-Luce estimates transitive strength across connected multi-model tournaments (giving Strength of Schedule, Expected Wins, Wins Above Expected, and implied 1v1 odds even for models that have not met directly). Single-model dossiers and two-model comparisons pair within-match sign-flip tests with unpaired Mann-Whitney U tests, Kruskal-Wallis omnibus tests, Cliff’s δ effect sizes, Pareto frontiers, and cosine style similarity. Run <code className="text-amber-200">npm run stats</code> for CLI and exportable CSV / Markdown / JSON / HTML reports.</p>
     <p><strong className="text-slate-100">Few matches.</strong> With fewer than about 20 matches only large differences show up. "Could be luck" means not shown yet, not shown to be equal.</p>
   </div>
 );

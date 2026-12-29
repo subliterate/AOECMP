@@ -1,7 +1,7 @@
-import { attackTargets, entriesOf, headToHead, LeadKey, leadCurve, MetricStats, ModelSummary, pairTests, positionStats, predictWinner, silentModels } from './analyze';
+import { attackTargets, entriesOf, headToHead, LeadKey, leadCurve, MetricStats, ModelSummary, pairTests, positionStats, predictWinner, silentModels, tournamentDiagnostics } from './analyze';
 import { GameRecord } from './extract';
 import { METRICS } from './metrics';
-import { Interval, matchesNeeded, median, sum } from './stats';
+import { Interval, matchesNeeded, median, spearman, sum } from './stats';
 
 export type Evidence = 'strong' | 'moderate' | 'weak';
 
@@ -30,12 +30,26 @@ export function findInsights(games: GameRecord[], models: ModelSummary[], stats:
   const best = models[0];
   if (!best || games.length === 0) return out;
   const entries = entriesOf(games);
+  const diag = tournamentDiagnostics(games, models);
 
   out.push({
-    title: `${shortName(best.name)} is ahead, winning ${best.wins} of ${best.matches} matches`,
-    detail: `An even three-way contest would give each player 33%. The likely range for its true win rate is ${pct(best.winRate.low)} to ${pct(best.winRate.high)} (${pText(best.pVersusChance)}).`,
+    title: `${shortName(best.name)} is ahead, winning ${best.wins} of ${best.matches} matches (rating ${Math.round(best.rating.value)})`,
+    detail: `An even three-way contest would give each player 33%. The likely range for its true win rate is ${pct(best.winRate.low)} to ${pct(best.winRate.high)} (${pText(best.pVersusChance)}), with a Plackett-Luce rating range of ${Number.isFinite(best.rating.low) ? `${Math.round(best.rating.low)}–${Math.round(best.rating.high)}` : 'single-match'}.`,
     evidence: evidenceOf(best.pVersusChance),
   });
+
+  // Multi-model tournament structure & connectivity
+  if (models.length >= 4) {
+    out.push({
+      title: diag.isConnected
+        ? `All ${models.length} models form one connected rating graph${diag.anchorModel ? ` (anchored by ${shortName(diag.anchorModel.name)} in ${diag.anchorModel.matches} matches)` : ''}`
+        : `The ${models.length} models sit in ${diag.connectedComponents} disconnected groups`,
+      detail: diag.isConnected
+        ? `Because every model connects through shared opponents, Plackett-Luce can estimate transitive strength across all ${models.length} models (Brier score ${diag.plackettLuceBrier.toFixed(3)} vs 0.222 for uniform guessing).`
+        : 'Models in separate groups have never shared an opponent, so ratings across disconnected groups cannot be compared reliably until bridging matches are played.',
+      evidence: diag.isConnected && games.length >= 12 ? 'strong' : 'moderate',
+    });
+  }
 
   // Models that fail to answer lose for a reason that has nothing to do with strategy
   const silent = silentModels(games);
@@ -102,12 +116,40 @@ export function findInsights(games: GameRecord[], models: ModelSummary[], stats:
     }
   }
 
-  // A challenger whose wins all come the same way has found one route past the leader
+  // Latency vs rating trade-off across models (when enough models exist)
+  const latencyModels = models.filter((m) => m.medianLatencyMs !== null && !silent.has(m.name));
+  if (latencyModels.length >= 5) {
+    const rho = spearman(
+      latencyModels.map((m) => m.medianLatencyMs!),
+      latencyModels.map((m) => m.rating.value)
+    );
+    if (Math.abs(rho) >= 0.35) {
+      out.push({
+        title: rho < 0 ? `Faster-thinking models tend to rate higher (Spearman r = ${rho.toFixed(2)})` : `Slower, deeper-thinking models tend to rate higher (Spearman r = ${rho.toFixed(2)})`,
+        detail:
+          rho < 0
+            ? `Across ${latencyModels.length} models, lower median reply latency aligns with higher Plackett-Luce ratings — consistent with wall-clock reply time costing real in-game command tempo.`
+            : `Across ${latencyModels.length} models, longer thinking time aligns with higher Plackett-Luce ratings, suggesting decision quality outweighs the latency tax.`,
+        evidence: latencyModels.length >= 10 && Math.abs(rho) >= 0.5 ? 'moderate' : 'weak',
+        metric: 'latency',
+      });
+    }
+  }
+
+  // A challenger whose wins all come via a non-default route has found a specialist path past the leader
+  const reasonCounts = new Map<string, number>();
+  for (const g of games) {
+    if (g.reason) reasonCounts.set(g.reason, (reasonCounts.get(g.reason) ?? 0) + 1);
+  }
+  const topReason = [...reasonCounts.entries()].sort((a, b) => b[1] - a[1])[0];
+  const dominantReason = topReason && topReason[1] / games.length >= 0.75 ? topReason[0] : null;
   for (const m of models) {
     if (m === best || m.wins < 2) continue;
     const reasons = new Set(games.filter((g) => g.players.some((p) => p.won && p.name === m.name)).map((g) => g.reason));
-    const route = { wonder: 'holding a Wonder', relics: 'holding all relics', conquest: 'eliminating both rivals', time_limit: 'having the best score at the time limit' }[[...reasons][0] as string];
-    if (reasons.size !== 1 || !route) continue;
+    const only = [...reasons][0];
+    if (reasons.size !== 1 || !only || only === dominantReason) continue;
+    const route = { wonder: 'holding a Wonder', relics: 'holding all relics', conquest: 'eliminating both rivals', time_limit: 'having the best score at the time limit' }[only as string];
+    if (!route) continue;
     out.push({
       title: `${m.wins === 2 ? 'Both' : `All ${m.wins}`} wins of ${shortName(m.name)} came from ${route}`,
       detail: `No other route has worked for it in ${m.matches} matches, so its chances depend on reaching that one goal before it is overrun.`,
@@ -153,7 +195,7 @@ export function findInsights(games: GameRecord[], models: ModelSummary[], stats:
     const right = Math.round(prediction.accuracy * prediction.matches);
     out.push({
       title: `The first two minutes predict the winner in ${right} of ${prediction.matches} matches`,
-      detail: `Guessing would get a third right, and always naming the favourite ${pct(prediction.favourite)}. The prediction uses only workers, army and resources at 2:00, not which model is playing.`,
+      detail: `Guessing would get a third right, and always naming the favourite ${pct(prediction.favourite)}. The prediction uses only early economy, army, and spending at 2:00, not which model is playing.`,
       evidence: prediction.accuracy > prediction.favourite && right >= 6 ? 'moderate' : 'weak',
     });
   }
@@ -190,16 +232,18 @@ export function findInsights(games: GameRecord[], models: ModelSummary[], stats:
         }
   );
 
+  // Pareto-efficient cost leaders
+  const paretoCostModels = models.filter((m) => m.paretoCost && m.wins > 0);
   const paid = models.filter((m) => m.cost > 0 && m.wins > 0).sort((a, b) => a.cost / a.wins - b.cost / b.wins);
   if (paid.length > 0) {
     const m = paid[0];
+    const frontierList = paretoCostModels.map((x) => shortName(x.name)).join(', ');
     out.push({
       title: `${shortName(m.name)} costs least per win: $${(m.cost / m.wins).toFixed(3)}`,
-      detail: `All paid players together cost $${(sum(models.map((x) => x.cost)) / games.length).toFixed(3)} per match on average.`,
+      detail: `All paid players together cost $${(sum(models.map((x) => x.cost)) / games.length).toFixed(3)} per match on average.${paretoCostModels.length > 1 ? ` Cost-vs-rating Pareto frontier: ${frontierList}.` : ''}`,
       evidence: m.wins >= 5 ? 'moderate' : 'weak',
       metric: 'cost',
     });
   }
   return out;
 }
-

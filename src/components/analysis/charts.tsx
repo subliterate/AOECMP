@@ -597,3 +597,197 @@ export const Empty: React.FC<{ children?: React.ReactNode }> = ({ children }) =>
   <p className="text-xs text-slate-400 py-6 text-center">{children ?? 'Not enough matches for this chart yet.'}</p>
 );
 
+/* ---------- 6-Axis Capability Radar ---------- */
+
+export interface RadarSeries {
+  name: string;
+  color?: string;
+  values: number[];
+}
+
+export const RadarChart: React.FC<{
+  axes: { key: string; label: string }[];
+  series: RadarSeries[];
+  height?: number;
+}> = ({ axes, series, height = 280 }) => {
+  const id = useIdentity();
+  const tip = useTip();
+  if (axes.length < 3 || series.length === 0) return <Empty />;
+  return (
+    <Sized>
+      {(w) => {
+        const size = Math.min(w, height);
+        const cx = w / 2;
+        const cy = height / 2;
+        const radius = Math.max(54, Math.min(w * 0.34, size * 0.37));
+        const angle = (i: number) => -Math.PI / 2 + (i * 2 * Math.PI) / axes.length;
+        const pt = (i: number, pctVal: number): [number, number] => {
+          const r = (Math.max(0, Math.min(100, pctVal)) / 100) * radius;
+          return [cx + Math.cos(angle(i)) * r, cy + Math.sin(angle(i)) * r];
+        };
+        const poly = (vals: number[]) => vals.map((v, i) => pt(i, v).join(',')).join(' ');
+        const rings = [25, 50, 75, 100];
+        return (
+          <svg width={w} height={height} role="img" aria-label="Capability radar chart">
+            {rings.map((ring) => (
+              <polygon
+                key={ring}
+                points={axes.map((_, i) => pt(i, ring).join(',')).join(' ')}
+                fill="none"
+                stroke={ring === 50 ? INK.axis : INK.grid}
+                strokeDasharray={ring === 50 ? '4 3' : undefined}
+                strokeWidth={ring === 50 ? 1.25 : 1}
+              />
+            ))}
+            {axes.map((a, i) => {
+              const [x2, y2] = pt(i, 100);
+              const [lx, ly] = pt(i, 118);
+              const anchor = Math.abs(lx - cx) < 12 ? 'middle' : lx > cx ? 'start' : 'end';
+              return (
+                <g key={a.key}>
+                  <line x1={cx} y1={cy} x2={x2} y2={y2} stroke={INK.grid} />
+                  <text x={lx} y={ly + 4} textAnchor={anchor} fontSize={11} fill={INK.secondary}>
+                    {a.label}
+                  </text>
+                </g>
+              );
+            })}
+            <text x={cx + 4} y={cy - radius * 0.5 + 3} fontSize={9.5} fill={INK.secondary}>50</text>
+            <text x={cx + 4} y={cy - radius + 3} fontSize={9.5} fill={INK.secondary}>100</text>
+            {series.map((s, si) => {
+              const col = s.color ?? id.color(s.name);
+              return (
+                <g key={s.name}>
+                  <polygon
+                    points={poly(s.values)}
+                    fill={col}
+                    fillOpacity={si === 0 ? 0.24 : 0.14}
+                    stroke={col}
+                    strokeWidth={2}
+                    strokeDasharray={si > 0 ? '5 3' : undefined}
+                  />
+                  {s.values.map((v, i) => {
+                    const [px, py] = pt(i, v);
+                    return (
+                      <g
+                        key={`${s.name}-${axes[i].key}`}
+                        {...tip(
+                          <>
+                            <div className="font-semibold text-slate-100 mb-1">{axes[i].label}</div>
+                            {series.map((sr) => (
+                              <TipRow key={sr.name} name={sr.name} value={`${Math.round(sr.values[i])}/100`} />
+                            ))}
+                            <div className="text-[11px] text-slate-400 mt-1">Field median = 50</div>
+                          </>
+                        )}
+                      >
+                        <circle cx={px} cy={py} r={10} fill="transparent" />
+                        <Marker shape={id.shape(s.name)} x={px} y={py} r={4} fill={col} />
+                      </g>
+                    );
+                  })}
+                </g>
+              );
+            })}
+          </svg>
+        );
+      }}
+    </Sized>
+  );
+};
+
+/* ---------- Pareto Efficiency Frontier Scatter ---------- */
+
+export interface ParetoPoint {
+  name: string;
+  x: number;
+  y: number;
+  onFrontier: boolean;
+  tip: React.ReactNode;
+  onClick?: () => void;
+}
+
+export const ParetoChart: React.FC<{
+  points: ParetoPoint[];
+  xLabel: string;
+  yLabel: string;
+  xFormat: (v: number) => string;
+  yFormat: (v: number) => string;
+  height?: number;
+}> = ({ points, xLabel, yLabel, xFormat, yFormat, height = 300 }) => {
+  const id = useIdentity();
+  const tip = useTip();
+  if (points.length < 2) return <Empty />;
+  const xs = points.map((p) => p.x);
+  const ys = points.map((p) => p.y);
+  const xMin = Math.max(0, Math.min(...xs) - (Math.max(...xs) - Math.min(...xs)) * 0.08);
+  const xMax = Math.max(...xs) + ((Math.max(...xs) - Math.min(...xs)) * 0.1 || 1);
+  const yPad = (Math.max(...ys) - Math.min(...ys)) * 0.12 || 30;
+  const yMin = Math.min(...ys) - yPad;
+  const yMax = Math.max(...ys) + yPad;
+  const frontier = [...points.filter((p) => p.onFrontier)].sort((a, b) => a.x - b.x);
+
+  return (
+    <Sized>
+      {(w) => {
+        const L = 54;
+        const R = w - 16;
+        const T = 14;
+        const B = height - 38;
+        const x = scale(xMin, xMax, L, R);
+        const y = scale(yMin, yMax, B, T);
+        const fPath = frontier.map((p, i) => `${i === 0 ? 'M' : 'L'}${x(p.x)},${y(p.y)}`).join('');
+        return (
+          <svg width={w} height={height} role="img" aria-label={`${yLabel} vs ${xLabel} Pareto frontier`}>
+            <XAxis values={ticks(xMin, xMax, Math.max(3, Math.floor(w / 110)))} x={x} y0={T} y1={B} format={xFormat} />
+            <YAxis values={ticks(yMin, yMax, 5)} y={y} x0={L} x1={R} format={yFormat} />
+            <text x={R} y={height - 4} textAnchor="end" {...TEXT}>{xLabel} (lower is better) →</text>
+            <text transform="translate(12,14) rotate(-90)" textAnchor="end" {...TEXT}>{yLabel} →</text>
+            {frontier.length >= 2 && (
+              <path d={fPath} fill="none" stroke="#fbbf24" strokeWidth={1.75} strokeDasharray="5 3" strokeOpacity={0.85} />
+            )}
+            {points.map((p) => {
+              const px = x(p.x);
+              const py = y(p.y);
+              return (
+                <g
+                  key={p.name}
+                  opacity={id.fade(p.name)}
+                  {...tip(p.tip)}
+                  onClick={p.onClick}
+                  onKeyDown={(e) => e.key === 'Enter' && p.onClick?.()}
+                  className={p.onClick ? 'cursor-pointer' : ''}
+                >
+                  <circle cx={px} cy={py} r={12} fill="transparent" />
+                  <Marker
+                    shape={id.shape(p.name)}
+                    x={px}
+                    y={py}
+                    r={p.onFrontier ? 6.5 : 5}
+                    fill={id.color(p.name)}
+                    stroke={p.onFrontier ? '#fbbf24' : INK.surface}
+                    strokeWidth={p.onFrontier ? 2 : 1.5}
+                  />
+                  {p.onFrontier && (
+                    <text
+                      x={px + (px > R - 95 ? -9 : 9)}
+                      y={py - 6}
+                      textAnchor={px > R - 95 ? 'end' : 'start'}
+                      fontSize={10.5}
+                      fill="#fde68a"
+                      pointerEvents="none"
+                    >
+                      {cut(shortName(p.name), 16)}
+                    </text>
+                  )}
+                </g>
+              );
+            })}
+          </svg>
+        );
+      }}
+    </Sized>
+  );
+};
+
+

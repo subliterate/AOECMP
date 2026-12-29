@@ -115,7 +115,7 @@ export function loadGames(files: MatchFile[], onProgress: (p: LoadProgress) => v
       worker?.terminate();
     };
     // Leave a core free, so the page stays responsive
-    const lanes = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1));
+    const lanes = Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 2) - 1));
     await Promise.all(Array.from({ length: lanes }, lane));
     cache?.close();
   })();

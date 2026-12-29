@@ -4,8 +4,12 @@ import { clock } from '../../analysis/metrics';
 import { shortName } from '../../analysis/insights';
 
 export const INK = { primary: '#e8ebf1', secondary: '#9ba4b5', grid: '#222938', axis: '#3d4659', surface: '#10141e' };
-/** Validated for colour blindness on this surface; the first three also when scattered together */
-const SERIES = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'];
+/** Validated for colour blindness on this surface; extended to 20 distinct hues so large rosters never collapse to grey */
+const SERIES = [
+  '#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263',
+  '#22d3ee', '#f59e0b', '#a855f7', '#84cc16', '#f43f5e', '#14b8a6', '#60a5fa', '#fb923c',
+  '#c084fc', '#4ade80', '#f472b6', '#38bdf8',
+];
 /** For categories that are not models, so they are not mistaken for one */
 export const CATEGORY = ['#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'];
 const SCRIPTED: Record<string, string> = { baseline: '#a7afbd', bot: '#6d778a' };
@@ -40,7 +44,11 @@ export const IdentityProvider: React.FC<{ names: string[]; children: React.React
   const value = useMemo((): Identity => {
     const real = names.filter((n) => !(n in SCRIPTED));
     return {
-      color: (n) => SCRIPTED[n] ?? SERIES[real.indexOf(n)] ?? '#59637a',
+      color: (n) => {
+        if (n in SCRIPTED) return SCRIPTED[n];
+        const idx = real.indexOf(n);
+        return idx >= 0 ? SERIES[idx % SERIES.length] : '#59637a';
+      },
       shape: (n) => (n in SCRIPTED ? 'circle' : SHAPES[Math.max(0, real.indexOf(n)) % SHAPES.length]),
       focus,
       setFocus,
@@ -70,11 +78,14 @@ export const Swatch: React.FC<{ name: string }> = ({ name }) => {
 };
 
 /** Click a model to highlight it in every chart */
-export const ModelLegend: React.FC<{ names: string[] }> = ({ names }) => {
+export const ModelLegend: React.FC<{ names: string[]; maxVisible?: number }> = ({ names, maxVisible = 8 }) => {
   const id = useIdentity();
+  const [expanded, setExpanded] = useState(false);
+  const shown = expanded || names.length <= maxVisible ? names : names.slice(0, maxVisible);
+  const hiddenCount = names.length - shown.length;
   return (
-    <div className="flex flex-wrap gap-1.5" role="group" aria-label="Highlight a model in every chart">
-      {names.map((n) => (
+    <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Highlight a model in every chart">
+      {shown.map((n) => (
         <button
           key={n}
           aria-pressed={id.focus === n}
@@ -87,6 +98,30 @@ export const ModelLegend: React.FC<{ names: string[] }> = ({ names }) => {
           {shortName(n)}
         </button>
       ))}
+      {hiddenCount > 0 && (
+        <button
+          onClick={() => setExpanded(true)}
+          className="px-2 py-1 rounded-md border border-slate-700/70 bg-slate-900/70 text-xs text-slate-300 hover:text-white cursor-pointer"
+        >
+          +{hiddenCount} more
+        </button>
+      )}
+      {expanded && names.length > maxVisible && (
+        <button
+          onClick={() => setExpanded(false)}
+          className="px-2 py-1 rounded-md border border-slate-700/70 bg-slate-900/70 text-xs text-slate-400 hover:text-white cursor-pointer"
+        >
+          Collapse
+        </button>
+      )}
+      {id.focus && (
+        <button
+          onClick={() => id.setFocus(null)}
+          className="px-2 py-1 rounded-md text-xs text-amber-300 hover:text-amber-200 cursor-pointer"
+        >
+          Clear highlight
+        </button>
+      )}
     </div>
   );
 };

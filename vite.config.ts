@@ -2,21 +2,47 @@ import { defineConfig } from 'vitest/config';
 import type { Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
+import { getCachedStatsReportHtml } from './src/analysis/nodeStats';
 import { deleteSavedMatchFile } from './src/bench/chainCli';
 
-/** Local dev-server endpoint so saved matches can be deleted directly from the webpage. */
+/** Local dev-server endpoints for deleting saved matches and serving live HTML statistical reports. */
 function benchResultsApiPlugin(): Plugin {
   return {
     name: 'aoecmp-bench-results-api',
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         const rawUrl = req.url ?? '';
+        const [pathname, queryString = ''] = rawUrl.split('?');
+
+        if (req.method === 'GET' && pathname === '/api/stats-report.html') {
+          try {
+            const params = new URLSearchParams(queryString);
+            const includeBots = params.get('includeBots') === '1';
+            const download = params.get('download') === '1';
+            const { html, matches, models } = getCachedStatsReportHtml('bench-results', includeBots);
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'text/html; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-store');
+            res.setHeader('X-Stats-Matches', String(matches));
+            res.setHeader('X-Stats-Models', String(models));
+            if (download) {
+              res.setHeader('Content-Disposition', 'attachment; filename="aoecmp-stats-report.html"');
+            }
+            res.end(html);
+          } catch (e) {
+            res.statusCode = 500;
+            res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+            res.end(e instanceof Error ? e.message : String(e));
+          }
+          return;
+        }
+
         const prefix = '/api/bench-results/';
-        if (req.method !== 'DELETE' || !rawUrl.startsWith(prefix)) {
+        if (req.method !== 'DELETE' || !pathname.startsWith(prefix)) {
           next();
           return;
         }
-        const encoded = rawUrl.slice(prefix.length).split('?')[0];
+        const encoded = pathname.slice(prefix.length);
         let filename: string;
         try {
           filename = decodeURIComponent(encoded);

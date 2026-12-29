@@ -7,9 +7,10 @@ import { formatClock } from './TelemetryDock';
 interface SavedMatchesProps {
   onWatch: (match: SavedMatch) => void;
   onReadChains?: (file: string) => void;
+  onChanged?: () => void;
 }
 
-export const SavedMatches: React.FC<SavedMatchesProps> = ({ onWatch, onReadChains }) => {
+export const SavedMatches: React.FC<SavedMatchesProps> = ({ onWatch, onReadChains, onChanged }) => {
   const [matches, setMatches] = useState<SavedMatchSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmDeleteFile, setConfirmDeleteFile] = useState<string | null>(null);
@@ -58,6 +59,7 @@ export const SavedMatches: React.FC<SavedMatchesProps> = ({ onWatch, onReadChain
       await deleteSavedMatch(file);
       setConfirmDeleteFile(null);
       setMatches((prev) => (prev ? prev.filter((m) => m.file !== file) : prev));
+      onChanged?.();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {

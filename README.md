@@ -8,7 +8,8 @@ There are two ways to use it:
 |---|---|---|
 | `npm run bench` | Plays matches between **real models** in the terminal and saves them (including full CoT) | Yes |
 | `npm run chains` | Prints or exports each turn's **Question → Reasoning (CoT) → Decision** chain | No |
-| `npm run dev` | Opens the web page, to **watch saved matches** (with CoT inspector) or play demo matches | No |
+| `npm run stats` | Runs full statistical analysis, single-model dossiers, 2-model comparisons, and CSV/MD/JSON/HTML exports | No |
+| `npm run dev` | Opens the web page, to **watch saved matches** (with CoT inspector), browse `#analysis`, or play demo matches | No |
 
 > The **Launch** button on the web page plays demo matches between scripted bots. The model names there only change the bots' settings, and no model is called. For real results, use `npm run bench`.
 
@@ -180,6 +181,20 @@ The analysis page works out statistics over every saved match, to show which mod
 The first visit replays each match in the browser to measure it, which takes a second or two per match. The measurements are then kept in the browser. No model is called.
 
 Matches that were stopped early, or that the current version of the game no longer replays exactly, are left out, and the page says so.
+
+The `#analysis` page offers three views plus one-click **CSV / Markdown / HTML / JSON** exports:
+- **Field Overview:** Sortable leaderboard with Plackett-Luce Elo (95% CI), Strength of Schedule (SoS), Wins Above Expected (WAE), 6-axis capability bars, Rating-vs-Cost and Rating-vs-Speed Pareto frontiers, automated statistical findings, trajectories, Kaplan-Meier survival, playstyle PCA, and LLM/host telemetry.
+- **Model Dossier:** Deep single-model profile with 6-axis capability radar, archetype classification, statistical fingerprint (Mann-Whitney U + Cliff's δ + BH-FDR q vs the rest of the field), own Win-vs-Loss causal split, adaptive Opening/Midgame/Endgame phase snapshots, direct & projected opponents, army/order/resource/tech DNA, per-host latency & CoT telemetry, playstyle twins, and full 49-metric scorecard.
+- **Compare 2 Models:** Side-by-side statistical comparison between any pair of models (overlaid radar, Plackett-Luce implied 1v1 & 3-way odds, unpaired Mann-Whitney U across all matches, and paired sign-flip tests on shared matches).
+
+You can also run the same statistical engine directly from the terminal (cached in `node_modules/.cache/` so repeat queries are fast):
+
+```bash
+npm run stats                                        # full leaderboard + tournament diagnostics + key findings
+npm run stats -- --model muse-ember-1.1              # complete single-model dossier
+npm run stats -- --compare muse-ember-1.1,muse-spark-open
+npm run stats -- --format csv --out leaderboard.csv  # also supports markdown, json, html
+```
 
 ## How it works
 

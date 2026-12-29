@@ -16,6 +16,10 @@ export function sd(x: number[]): number {
   return Math.sqrt(sum(x.map((v) => (v - m) ** 2)) / (x.length - 1));
 }
 
+export function sem(x: number[]): number {
+  return x.length < 2 ? 0 : sd(x) / Math.sqrt(x.length);
+}
+
 export function quantile(x: number[], q: number): number {
   if (x.length === 0) return NaN;
   const s = [...x].sort((a, b) => a - b);
@@ -24,6 +28,14 @@ export function quantile(x: number[], q: number): number {
   return s[lo] + (s[Math.min(lo + 1, s.length - 1)] - s[lo]) * (pos - lo);
 }
 export const median = (x: number[]) => quantile(x, 0.5);
+export const iqr = (x: number[]) => (x.length === 0 ? NaN : quantile(x, 0.75) - quantile(x, 0.25));
+
+/** Coefficient of variation (SD / |mean|), or null when mean is near 0 or n < 2 */
+export function cv(x: number[]): number | null {
+  if (x.length < 2) return null;
+  const m = mean(x);
+  return Math.abs(m) < 1e-9 ? null : sd(x) / Math.abs(m);
+}
 
 /** Ranks from 1, ties sharing their average rank */
 export function ranks(x: number[]): number[] {
@@ -50,6 +62,173 @@ export function correlation(x: number[], y: number[]): number {
     yy += (y[i] - my) ** 2;
   }
   return xx > 1e-12 && yy > 1e-12 ? xy / Math.sqrt(xx * yy) : 0;
+}
+
+export function spearman(x: number[], y: number[]): number {
+  if (x.length < 2 || x.length !== y.length) return 0;
+  return correlation(ranks(x), ranks(y));
+}
+
+/** Error function approximation (Abramowitz & Stegun 7.1.26, max error < 1.5e-7) */
+function erf(x: number): number {
+  const sign = x < 0 ? -1 : 1;
+  const ax = Math.abs(x);
+  const t = 1 / (1 + 0.3275911 * ax);
+  const y = 1 - (((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t) * Math.exp(-ax * ax);
+  return sign * y;
+}
+
+export function normalCdf(z: number): number {
+  return 0.5 * (1 + erf(z / Math.SQRT2));
+}
+
+/** Lanczos log-gamma approximation */
+function logGamma(z: number): number {
+  const g = 7;
+  const p = [
+    0.99999999999980993, 676.5203681218851, -1259.1392167224028,
+    771.32342877765313, -176.61502916214059, 12.507343278686905,
+    -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7,
+  ];
+  if (z < 0.5) return Math.log(Math.PI / Math.sin(Math.PI * z)) - logGamma(1 - z);
+  const zm = z - 1;
+  let x = p[0];
+  for (let i = 1; i < g + 2; i++) x += p[i] / (zm + i);
+  const t = zm + g + 0.5;
+  return 0.5 * Math.log(2 * Math.PI) + (zm + 0.5) * Math.log(t) - t + Math.log(x);
+}
+
+/** Regularized upper incomplete gamma Q(a, x) = P(chi2_{2a} >= 2x) */
+function gammaUpperQ(a: number, x: number): number {
+  if (x <= 0) return 1;
+  if (a <= 0) return 0;
+  const gln = logGamma(a);
+  if (x < a + 1) {
+    // Series expansion for P(a, x)
+    let ap = a;
+    let term = 1 / a;
+    let total = term;
+    for (let n = 1; n <= 200; n++) {
+      ap += 1;
+      term *= x / ap;
+      total += term;
+      if (Math.abs(term) < Math.abs(total) * 1e-12) break;
+    }
+    const pLower = total * Math.exp(-x + a * Math.log(x) - gln);
+    return Math.max(0, Math.min(1, 1 - pLower));
+  }
+  // Lentz continued fraction for Q(a, x)
+  let b = x + 1 - a;
+  let c = 1 / 1e-30;
+  let d = 1 / b;
+  let h = d;
+  for (let i = 1; i <= 200; i++) {
+    const an = -i * (i - a);
+    b += 2;
+    d = an * d + b;
+    if (Math.abs(d) < 1e-30) d = 1e-30;
+    c = b + an / c;
+    if (Math.abs(c) < 1e-30) c = 1e-30;
+    d = 1 / d;
+    const del = d * c;
+    h *= del;
+    if (Math.abs(del - 1) < 1e-12) break;
+  }
+  return Math.max(0, Math.min(1, Math.exp(-x + a * Math.log(x) - gln) * h));
+}
+
+/** Upper-tail p-value for chi-square statistic with `df` degrees of freedom */
+export function chiSquareP(stat: number, df: number): number {
+  if (df <= 0 || !Number.isFinite(stat) || stat <= 0) return 1;
+  return gammaUpperQ(df / 2, stat / 2);
+}
+
+/** Cliff's Delta non-parametric effect size in [-1, 1]: P(a > b) - P(a < b) */
+export function cliffsDelta(a: number[], b: number[]): number {
+  if (a.length === 0 || b.length === 0) return 0;
+  let gt = 0;
+  let lt = 0;
+  for (const x of a) {
+    for (const y of b) {
+      if (x > y) gt++;
+      else if (x < y) lt++;
+    }
+  }
+  return (gt - lt) / (a.length * b.length);
+}
+
+export interface MannWhitneyResult {
+  u: number;
+  z: number;
+  p: number;
+  cliffsDelta: number;
+}
+
+/** Two-sided Mann-Whitney U test with tie correction + Cliff's Delta effect size */
+export function mannWhitneyU(a: number[], b: number[]): MannWhitneyResult {
+  const n1 = a.length;
+  const n2 = b.length;
+  if (n1 === 0 || n2 === 0) return { u: 0, z: 0, p: 1, cliffsDelta: 0 };
+  const combined = [...a, ...b];
+  const r = ranks(combined);
+  const r1 = sum(r.slice(0, n1));
+  const u1 = r1 - (n1 * (n1 + 1)) / 2;
+  const u2 = n1 * n2 - u1;
+  const u = Math.min(u1, u2);
+  const delta = (2 * u1) / (n1 * n2) - 1; // Exact algebraic identity with Cliff's Delta
+  const n = n1 + n2;
+  // Tie correction
+  const counts = new Map<number, number>();
+  for (const v of combined) counts.set(v, (counts.get(v) ?? 0) + 1);
+  let tieTerm = 0;
+  for (const t of counts.values()) {
+    if (t > 1) tieTerm += t * t * t - t;
+  }
+  const variance = ((n1 * n2) / 12) * (n + 1 - tieTerm / (n * (n - 1)));
+  if (variance <= 1e-12) return { u, z: 0, p: 1, cliffsDelta: delta };
+  const mu = (n1 * n2) / 2;
+  const diff = Math.abs(u1 - mu);
+  const z = Math.max(0, diff - 0.5) / Math.sqrt(variance);
+  const p = Math.min(1, 2 * (1 - normalCdf(z)));
+  return { u, z: u1 >= mu ? z : -z, p, cliffsDelta: delta };
+}
+
+export interface KruskalWallisResult {
+  h: number;
+  df: number;
+  p: number;
+  etaSquared: number;
+}
+
+/** Non-parametric Kruskal-Wallis omnibus test across k >= 2 groups with tie correction */
+export function kruskalWallis(groups: number[][]): KruskalWallisResult {
+  const nonEmpty = groups.filter((g) => g.length > 0);
+  const k = nonEmpty.length;
+  if (k < 2) return { h: 0, df: 0, p: 1, etaSquared: 0 };
+  const flat = nonEmpty.flat();
+  const n = flat.length;
+  if (n <= k) return { h: 0, df: k - 1, p: 1, etaSquared: 0 };
+  const r = ranks(flat);
+  let offset = 0;
+  let sumSq = 0;
+  for (const g of nonEmpty) {
+    const rg = sum(r.slice(offset, offset + g.length));
+    sumSq += (rg * rg) / g.length;
+    offset += g.length;
+  }
+  const rawH = (12 / (n * (n + 1))) * sumSq - 3 * (n + 1);
+  const counts = new Map<number, number>();
+  for (const v of flat) counts.set(v, (counts.get(v) ?? 0) + 1);
+  let tieSum = 0;
+  for (const t of counts.values()) {
+    if (t > 1) tieSum += t * t * t - t;
+  }
+  const denom = 1 - tieSum / (n * n * n - n);
+  const h = denom > 1e-12 ? Math.max(0, rawH / denom) : 0;
+  const df = k - 1;
+  const p = chiSquareP(h, df);
+  const etaSquared = Math.max(0, Math.min(1, (h - k + 1) / (n - k)));
+  return { h, df, p, etaSquared };
 }
 
 /** 95% Wilson interval for a proportion; stays sensible at 0% and 100% */
@@ -173,12 +352,29 @@ export function falseDiscovery(p: number[]): number[] {
   return out;
 }
 
+export interface PlackettLuceFit {
+  /** Elo-like ratings centred at 1500 */
+  ratings: Map<string, number>;
+  /** Positive Bradley-Terry / Plackett-Luce worth parameters (geometric mean = 1) */
+  strengths: Map<string, number>;
+  /** Implied probability that `a` finishes ahead of `b` in a head-to-head comparison */
+  winProbPair: (a: string, b: string) => number;
+  /** Implied probability that each participant wins a multi-way match */
+  winProbsMatch: (participants: string[]) => number[];
+  /** Implied probability of beating two average (1500-rated) rivals */
+  winProbVsAvgField: (name: string) => number;
+  /** Average Brier score of predicted winner probabilities across matches (lower is better; uniform 3-way = 0.222) */
+  brierScore: number;
+  /** Average log-loss of predicted winner probability (lower is better; uniform 3-way = 1.099) */
+  logLoss: number;
+}
+
 /**
- * Plackett-Luce strengths from finishing orders (best first), on an Elo-like scale averaging 1500.
+ * Full Plackett-Luce model from finishing orders (best first), on an Elo-like scale averaging 1500.
  * Every model also gets half a win and half a loss against an average rival, which keeps unbeaten
  * and winless models finite.
  */
-export function plackettLuce(orders: string[][], names: string[]): Map<string, number> {
+export function plackettLuceFull(orders: string[][], names: string[]): PlackettLuceFit {
   let s = new Map(names.map((n) => [n, 1]));
   for (let iter = 0; iter < 200; iter++) {
     const wins = new Map(names.map((n) => [n, 0.5]));
@@ -192,13 +388,82 @@ export function plackettLuce(orders: string[][], names: string[]): Map<string, n
       }
     }
     const next = new Map(names.map((n) => [n, wins.get(n)! / weight.get(n)!]));
-    const moved = Math.max(...names.map((n) => Math.abs(Math.log(next.get(n)! / s.get(n)!))));
+    const moved = names.length ? Math.max(...names.map((n) => Math.abs(Math.log(next.get(n)! / s.get(n)!)))) : 0;
     s = next;
     if (moved < 1e-5) break;
   }
   const logs = names.map((n) => 400 * Math.log10(s.get(n)!));
-  const centre = mean(logs);
-  return new Map(names.map((n, i) => [n, 1500 + logs[i] - centre]));
+  const centre = names.length ? mean(logs) : 0;
+  const ratings = new Map(names.map((n, i) => [n, 1500 + logs[i] - centre]));
+  const strengths = new Map(names.map((n) => [n, 10 ** ((ratings.get(n)! - 1500) / 400)]));
+
+  const winProbPair = (a: string, b: string) => {
+    const sa = strengths.get(a) ?? 1;
+    const sb = strengths.get(b) ?? 1;
+    return sa / (sa + sb);
+  };
+  const winProbsMatch = (participants: string[]) => {
+    const vals = participants.map((p) => strengths.get(p) ?? 1);
+    const total = sum(vals) || 1;
+    return vals.map((v) => v / total);
+  };
+  const winProbVsAvgField = (name: string) => {
+    const st = strengths.get(name) ?? 1;
+    return st / (st + 2);
+  };
+
+  let brierSum = 0;
+  let logLossSum = 0;
+  for (const order of orders) {
+    if (order.length === 0) continue;
+    const probs = winProbsMatch(order);
+    const pWin = Math.max(1e-9, probs[0]);
+    logLossSum += -Math.log(pWin);
+    brierSum += sum(probs.map((p, idx) => (p - (idx === 0 ? 1 : 0)) ** 2)) / order.length;
+  }
+
+  return {
+    ratings,
+    strengths,
+    winProbPair,
+    winProbsMatch,
+    winProbVsAvgField,
+    brierScore: orders.length ? brierSum / orders.length : NaN,
+    logLoss: orders.length ? logLossSum / orders.length : NaN,
+  };
+}
+
+/** Plackett-Luce strengths from finishing orders (best first), on an Elo-like scale averaging 1500. */
+export function plackettLuce(orders: string[][], names: string[]): Map<string, number> {
+  return plackettLuceFull(orders, names).ratings;
+}
+
+export function cosineSimilarity(a: number[], b: number[]): number {
+  let dot = 0;
+  let na = 0;
+  let nb = 0;
+  for (let i = 0; i < a.length; i++) {
+    dot += a[i] * b[i];
+    na += a[i] * a[i];
+    nb += b[i] * b[i];
+  }
+  return na > 1e-12 && nb > 1e-12 ? dot / Math.sqrt(na * nb) : 0;
+}
+
+/**
+ * Returns ids on the Pareto efficient frontier where LOWER `x` (e.g. cost or latency)
+ * and HIGHER `y` (e.g. rating or win rate) are strictly preferred.
+ */
+export function paretoFrontier(points: { id: string; x: number; y: number }[]): Set<string> {
+  const valid = points.filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
+  const out = new Set<string>();
+  for (const p of valid) {
+    const dominated = valid.some(
+      (q) => q.id !== p.id && q.x <= p.x + 1e-12 && q.y >= p.y - 1e-12 && (q.x < p.x - 1e-12 || q.y > p.y + 1e-12)
+    );
+    if (!dominated) out.add(p.id);
+  }
+  return out;
 }
 
 export interface SurvivalPoint {

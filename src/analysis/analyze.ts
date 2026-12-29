@@ -8,16 +8,21 @@ import {
   falseDiscovery,
   holm,
   Interval,
+  iqr,
+  kruskalWallis,
   logRank,
   mean,
   median,
+  paretoFrontier,
   Pca,
   pca,
   permutationTest,
   plackettLuce,
+  plackettLuceFull,
   quantile,
   rankBiserial,
   ranks,
+  sd,
   signFlipTest,
   sum,
   varianceExplained,
@@ -35,12 +40,35 @@ export interface ModelSummary {
   name: string;
   matches: number;
   wins: number;
+  places: [number, number, number];
+  eliminated: number;
+  survivalRate: number;
   winRate: Interval;
   /** Chance of a win count this unusual if every player were equally good */
   pVersusChance: number;
   rating: Interval;
   meanPlace: number;
+  /** Expected wins from Plackett-Luce given the actual opponents played */
+  expectedWins: number;
+  /** Wins minus expected wins */
+  winsAboveExpected: number;
+  /** Mean Plackett-Luce rating of opponents faced (Strength of Schedule) */
+  strengthOfSchedule: number;
+  /** Plackett-Luce implied win probability against two average (1500) rivals */
+  impliedWinVsAvg: number;
+  meanScore: number;
+  medianScore: number;
+  scoreSd: number;
+  scoreIqr: number;
   cost: number;
+  costPerMatch: number;
+  costPerWin: number | null;
+  medianLatencyMs: number | null;
+  unusableRate: number | null;
+  /** On the efficient frontier for Rating vs Cost/match */
+  paretoCost: boolean;
+  /** On the efficient frontier for Rating vs Median latency */
+  paretoSpeed: boolean;
 }
 
 export interface HeadToHead {
@@ -56,6 +84,8 @@ export interface MetricStats {
   metric: Metric;
   /** Chance of model differences this large if models were interchangeable, corrected for testing many metrics */
   q: number;
+  /** Kruskal-Wallis omnibus p-value across all models (BH-FDR corrected) */
+  kwQ: number;
   medians: Map<string, number>;
   /** Link with finishing well, -1 to 1, comparing players of the same match */
   link: number;
@@ -76,6 +106,21 @@ export interface PairTest {
   difference: Interval;
   effect: number;
   p: number;
+}
+
+export interface TournamentDiagnostics {
+  matches: number;
+  uniqueModels: number;
+  connectedComponents: number;
+  isConnected: boolean;
+  anchorModel: { name: string; matches: number } | null;
+  plackettLuceBrier: number;
+  plackettLuceLogLoss: number;
+  totalCalls: number;
+  cotCapturedCalls: number;
+  cotCoverage: number;
+  totalCostUsd: number;
+  medianDurationSec: number;
 }
 
 /** All of a player's entries in finished, reproducible matches */
@@ -102,27 +147,129 @@ export function summarize(games: GameRecord[]): ModelSummary[] {
   const rng = createRng(5).next;
   const draws =
     orders.length < 2 ? [] : Array.from({ length: 400 }, () => plackettLuce(orders.map(() => orders[Math.floor(rng() * orders.length)]), names));
-  const fitted = plackettLuce(orders, names);
+  const pl = plackettLuceFull(orders, names);
   const ratings = names.map((n): Interval => {
     const d = draws.map((m) => m.get(n)!);
-    return { value: fitted.get(n)!, low: quantile(d, 0.025), high: quantile(d, 0.975) };
+    return { value: pl.ratings.get(n)!, low: quantile(d, 0.025), high: quantile(d, 0.975) };
   });
-  return names
-    .map((name, i) => {
-      const mine = all.filter((e) => e.player.name === name);
-      const wins = mine.filter((e) => e.player.won).length;
-      return {
-        name,
-        matches: mine.length,
-        wins,
-        winRate: wilson(wins, mine.length),
-        pVersusChance: binomialTest(wins, mine.length, 1 / 3),
-        rating: ratings[i],
-        meanPlace: mean(mine.map((e) => e.player.place)),
-        cost: sum(mine.flatMap((e) => e.player.replies.map((r) => r.costUsd))),
-      };
-    })
+
+  const raw = names.map((name, i) => {
+    const mine = all.filter((e) => e.player.name === name);
+    const wins = mine.filter((e) => e.player.won).length;
+    const places: [number, number, number] = [
+      mine.filter((e) => e.player.place === 1).length,
+      mine.filter((e) => e.player.place === 2).length,
+      mine.filter((e) => e.player.place === 3).length,
+    ];
+    const eliminated = mine.filter((e) => e.player.eliminatedSec !== null).length;
+    const expectedWins = sum(
+      mine.map((e) => {
+        const players = e.game.players.map((p) => p.name);
+        const probs = pl.winProbsMatch(players);
+        const idx = e.game.players.indexOf(e.player);
+        return probs[idx] ?? 1 / 3;
+      })
+    );
+    const oppRatings = mine.flatMap((e) =>
+      e.game.players.filter((p) => p !== e.player).map((p) => pl.ratings.get(p.name) ?? 1500)
+    );
+    const scores = mine.map((e) => e.player.score);
+    const replies = mine.flatMap((e) => e.player.replies);
+    const answered = replies.filter((r) => r.outcome !== 'service');
+    const cost = sum(replies.map((r) => r.costUsd));
+    return {
+      name,
+      matches: mine.length,
+      wins,
+      places,
+      eliminated,
+      survivalRate: mine.length ? 1 - eliminated / mine.length : 1,
+      winRate: wilson(wins, mine.length),
+      pVersusChance: binomialTest(wins, mine.length, 1 / 3),
+      rating: ratings[i],
+      meanPlace: mean(mine.map((e) => e.player.place)),
+      expectedWins,
+      winsAboveExpected: wins - expectedWins,
+      strengthOfSchedule: oppRatings.length ? mean(oppRatings) : 1500,
+      impliedWinVsAvg: pl.winProbVsAvgField(name),
+      meanScore: mean(scores),
+      medianScore: median(scores),
+      scoreSd: sd(scores),
+      scoreIqr: iqr(scores),
+      cost,
+      costPerMatch: mine.length ? cost / mine.length : 0,
+      costPerWin: wins > 0 && cost > 0 ? cost / wins : null,
+      medianLatencyMs: answered.length > 0 ? median(answered.map((r) => r.latencyMs)) : null,
+      unusableRate: answered.length > 0 ? answered.filter((r) => r.outcome === 'unusable').length / answered.length : null,
+      paretoCost: false,
+      paretoSpeed: false,
+    };
+  });
+
+  const costFront = paretoFrontier(
+    raw.filter((m) => m.costPerMatch > 0).map((m) => ({ id: m.name, x: m.costPerMatch, y: m.rating.value }))
+  );
+  const speedFront = paretoFrontier(
+    raw.filter((m) => m.medianLatencyMs !== null).map((m) => ({ id: m.name, x: m.medianLatencyMs!, y: m.rating.value }))
+  );
+
+  return raw
+    .map((m) => ({
+      ...m,
+      paretoCost: costFront.has(m.name),
+      paretoSpeed: speedFront.has(m.name),
+    }))
     .sort((a, b) => b.rating.value - a.rating.value);
+}
+
+/** Check graph connectivity and overall calibration of the tournament dataset */
+export function tournamentDiagnostics(games: GameRecord[], models: ModelSummary[]): TournamentDiagnostics {
+  const names = models.map((m) => m.name);
+  const adj = new Map<string, Set<string>>(names.map((n) => [n, new Set()]));
+  for (const g of games) {
+    for (const a of g.players) {
+      for (const b of g.players) {
+        if (a.name !== b.name) adj.get(a.name)?.add(b.name);
+      }
+    }
+  }
+  const visited = new Set<string>();
+  let components = 0;
+  for (const n of names) {
+    if (visited.has(n)) continue;
+    components++;
+    const stack = [n];
+    while (stack.length > 0) {
+      const cur = stack.pop()!;
+      if (visited.has(cur)) continue;
+      visited.add(cur);
+      for (const nxt of adj.get(cur) ?? []) {
+        if (!visited.has(nxt)) stack.push(nxt);
+      }
+    }
+  }
+  const orders = games.map(finishingOrder);
+  const pl = plackettLuceFull(orders, names);
+  const allReplies = entriesOf(games).flatMap((e) => e.player.replies);
+  const cotCapturedCalls = allReplies.filter((r) => r.hasReasoning).length;
+  const sortedByMatches = [...models].sort((a, b) => b.matches - a.matches);
+  const topAnchor = sortedByMatches[0] && sortedByMatches[0].matches >= Math.max(3, games.length * 0.5)
+    ? { name: sortedByMatches[0].name, matches: sortedByMatches[0].matches }
+    : null;
+  return {
+    matches: games.length,
+    uniqueModels: names.length,
+    connectedComponents: components,
+    isConnected: components <= 1,
+    anchorModel: topAnchor,
+    plackettLuceBrier: pl.brierScore,
+    plackettLuceLogLoss: pl.logLoss,
+    totalCalls: allReplies.length,
+    cotCapturedCalls,
+    cotCoverage: allReplies.length ? cotCapturedCalls / allReplies.length : 0,
+    totalCostUsd: sum(allReplies.map((r) => r.costUsd)),
+    medianDurationSec: games.length ? median(games.map((g) => g.durationSec)) : 0,
+  };
 }
 
 /** Every pair of different players that met, with a two-sided sign test corrected for the number of pairs */
@@ -190,7 +337,8 @@ export function metricStats(games: GameRecord[], leaveOut: Set<string> = new Set
     const files = data.map((d) => d.game.file);
     const names = data.map((d) => d.player.name);
     const r = ranks(values);
-    const several = new Set(names).size > 1;
+    const uniqueNames = [...new Set(names)];
+    const several = uniqueNames.length > 1;
 
     const spread = (v: number[]) => sum([...groupMeans(v, names)].map(([n, m]) => names.filter((x) => x === n).length * m * m));
     const inMatch = centre(r, files);
@@ -202,11 +350,15 @@ export function metricStats(games: GameRecord[], leaveOut: Set<string> = new Set
     const ownVaries = goodOwn.some((v) => Math.abs(v) > 1e-9) && own.some((v) => Math.abs(v) > 1e-9);
     const byModel = varianceExplained(values, names);
     const rest = centre(values, names);
+    const kw = several
+      ? kruskalWallis(uniqueNames.map((n) => values.filter((_, i) => names[i] === n)))
+      : { h: 0, df: 0, p: 1, etaSquared: 0 };
     return [
       {
         metric,
         q: several ? permutationTest(inMatch, files, spread, 1000) : 1,
-        medians: new Map([...new Set(names)].map((n) => [n, median(values.filter((_, i) => names[i] === n))])),
+        kwQ: kw.p,
+        medians: new Map(uniqueNames.map((n) => [n, median(values.filter((_, i) => names[i] === n))])),
         link,
         linkQ: permutationTest(goodInMatch, files, (v) => Math.abs(correlation(inMatch, v)), 1000),
         ownLink: ownVaries ? correlation(own, goodOwn) : null,
@@ -218,9 +370,10 @@ export function metricStats(games: GameRecord[], leaveOut: Set<string> = new Set
     ];
   });
   const q = falseDiscovery(rows.map((r) => r.q));
+  const kwQ = falseDiscovery(rows.map((r) => r.kwQ));
   const linkQ = falseDiscovery(rows.map((r) => r.linkQ));
   const ownQ = falseDiscovery(rows.map((r) => r.ownQ));
-  return rows.map((r, i) => ({ ...r, q: q[i], linkQ: linkQ[i], ownQ: ownQ[i] }));
+  return rows.map((r, i) => ({ ...r, q: q[i], kwQ: kwQ[i], linkQ: linkQ[i], ownQ: ownQ[i] }));
 }
 
 /** Compare each pair of models on one metric, within the matches they both played */
@@ -333,4 +486,3 @@ export function predictWinner(games: GameRecord[], metrics: Metric[]): Predictio
   );
   return { ...fit, metrics, matches: usable.length, favourite };
 }
-

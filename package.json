@@ -11,6 +11,7 @@
     "test": "vitest run",
     "bench": "vite-node src/bench/cli.ts --",
     "chains": "vite-node src/bench/cli.ts -- --inspect",
+    "stats": "vite-node src/analysis/cli.ts --",
     "test:watch": "vitest"
   },
   "dependencies": {
