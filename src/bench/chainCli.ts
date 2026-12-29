@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import {
   buildDecisionChains,
@@ -241,6 +241,25 @@ export function writeChainsOutput(outPath: string, content: string): void {
   writeFileSync(outPath, content.endsWith('\n') ? content : `${content}\n`, 'utf8');
 }
 
+export function summarizeSavedMatch(file: string, m: SavedMatch): SavedMatchSummary {
+  const { savedAt, players, winner, aborted, spentUsd } = m;
+  const calls = m.calls ?? [];
+  const cotTurns = calls.filter((c) => typeof c.reasoning === 'string' && c.reasoning.trim().length > 0).length;
+  const reasoningTokens = calls.reduce((s, c) => s + (c.reasoningTokens ?? 0), 0);
+  return {
+    file,
+    savedAt,
+    players,
+    winner,
+    aborted,
+    spentUsd,
+    seconds: m.ticks * m.simDt,
+    cotTurns,
+    totalCalls: calls.length,
+    reasoningTokens,
+  };
+}
+
 /**
  * Rebuilds `bench-results/index.json` from the `.json` match files currently in `resultsDir`.
  * Deleted or unreadable files automatically drop out of the webpage list.
@@ -254,29 +273,83 @@ export function rebuildBenchIndex(resultsDir = 'bench-results'): SavedMatchSumma
     .flatMap((file): SavedMatchSummary[] => {
       try {
         const m = parseSavedMatch(readFileSync(join(resultsDir, file), 'utf8'));
-        const { savedAt, players, winner, aborted, spentUsd } = m;
-        const calls = m.calls ?? [];
-        const cotTurns = calls.filter((c) => typeof c.reasoning === 'string' && c.reasoning.trim().length > 0).length;
-        const reasoningTokens = calls.reduce((s, c) => s + (c.reasoningTokens ?? 0), 0);
-        return [
-          {
-            file,
-            savedAt,
-            players,
-            winner,
-            aborted,
-            spentUsd,
-            seconds: m.ticks * m.simDt,
-            cotTurns,
-            totalCalls: calls.length,
-            reasoningTokens,
-          },
-        ];
+        return [summarizeSavedMatch(file, m)];
       } catch {
         return [];
       }
     });
-  writeFileSync(join(resultsDir, 'index.json'), JSON.stringify(list, null, 1));
+  const indexPath = join(resultsDir, 'index.json');
+  const tmpPath = `${indexPath}.tmp-${process.pid}`;
+  writeFileSync(tmpPath, JSON.stringify(list, null, 1));
+  renameSync(tmpPath, indexPath);
+  return list;
+}
+
+/**
+ * Incrementally synchronizes `bench-results/index.json` without re-reading and re-parsing every
+ * existing saved match file on disk. Deleted files still drop out automatically, newly discovered
+ * files are parsed, and freshly saved in-memory matches supplied via `known` require zero disk reads.
+ * Keeps the main event loop fast when many parallel match workers finish concurrently.
+ */
+export function syncBenchIndex(
+  resultsDir = 'bench-results',
+  known?: ReadonlyMap<string, SavedMatchSummary>
+): SavedMatchSummary[] {
+  if (!existsSync(resultsDir)) return [];
+  const files = readdirSync(resultsDir)
+    .filter((f) => f.endsWith('.json') && f !== 'index.json')
+    .sort()
+    .reverse();
+
+  const existing = new Map<string, SavedMatchSummary>();
+  const indexPath = join(resultsDir, 'index.json');
+  if (existsSync(indexPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(indexPath, 'utf8'));
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (
+            item &&
+            typeof item === 'object' &&
+            typeof item.file === 'string' &&
+            typeof item.savedAt === 'string' &&
+            Array.isArray(item.players) &&
+            typeof item.cotTurns === 'number' &&
+            typeof item.totalCalls === 'number' &&
+            typeof item.reasoningTokens === 'number'
+          ) {
+            existing.set(item.file, item as SavedMatchSummary);
+          }
+        }
+      }
+    } catch {
+      // Corrupt or unreadable index.json — rebuild from disk below
+    }
+  }
+
+  const list: SavedMatchSummary[] = [];
+  for (const file of files) {
+    const provided = known?.get(file);
+    if (provided) {
+      list.push(provided);
+      continue;
+    }
+    const cached = existing.get(file);
+    if (cached) {
+      list.push(cached);
+      continue;
+    }
+    try {
+      const m = parseSavedMatch(readFileSync(join(resultsDir, file), 'utf8'));
+      list.push(summarizeSavedMatch(file, m));
+    } catch {
+      // Skip unreadable/non-match JSON files
+    }
+  }
+
+  const tmpPath = `${indexPath}.tmp-${process.pid}`;
+  writeFileSync(tmpPath, JSON.stringify(list, null, 1));
+  renameSync(tmpPath, indexPath);
   return list;
 }
 

@@ -1,7 +1,9 @@
+import { parentPort } from 'node:worker_threads';
 import { SIM_DT } from '../engine/simulation';
 import { CompetitionConfig, WorldState } from '../engine/types';
 import { baselinePolicy } from './baselinePolicy';
-import { Link, remoteSpending } from './matchProcess';
+import { Spending } from './budget';
+import { FromWorker, Link, remoteSpending, ToWorker } from './budgetLink';
 import { CallRecord, ModelInfo, openRouterPolicy } from './openrouter';
 import type { SavedMatch } from './replay';
 import { MatchAborted, Policies, Policy, runMatch } from './runMatch';
@@ -15,6 +17,8 @@ export interface MatchJob {
   maxTokens: number;
   every: number;
   minutes: number;
+  /** Cooperative event-loop yield cadence when multiple matches are multiplexed on one worker thread */
+  yieldEveryTicks?: number;
 }
 
 export type MatchResult = Omit<SavedMatch, 'savedAt' | 'standings'> & {
@@ -23,9 +27,8 @@ export type MatchResult = Omit<SavedMatch, 'savedAt' | 'standings'> & {
   calls: CallRecord[];
 };
 
-async function play(job: MatchJob, link: Link): Promise<MatchResult> {
-  const { config, lineup, models, effort, maxTokens, every, minutes } = job;
-  const budget = remoteSpending(link);
+async function play(job: MatchJob, budget: Spending): Promise<MatchResult> {
+  const { config, lineup, models, effort, maxTokens, every, minutes, yieldEveryTicks = 0 } = job;
   const apiKey = process.env.OPENROUTER_API_KEY ?? '';
   const calls: CallRecord[] = [];
   const policies = lineup.map((name): Policy | null => {
@@ -39,7 +42,11 @@ async function play(job: MatchJob, link: Link): Promise<MatchResult> {
   let world: WorldState;
   let aborted: string | null = null;
   try {
-    world = await runMatch(config, policies, { decisionEverySec: every, maxSec: minutes * 60 + 5 });
+    world = await runMatch(config, policies, {
+      decisionEverySec: every,
+      maxSec: minutes * 60 + 5,
+      yieldEveryTicks,
+    });
   } catch (e) {
     if (!(e instanceof MatchAborted)) throw e;
     world = e.world;
@@ -74,21 +81,47 @@ async function play(job: MatchJob, link: Link): Promise<MatchResult> {
   };
 }
 
-// Started by playInProcess
-const link: Link = {
-  send: (m) => void process.send!(m),
-  onMessage: (listener) => void process.on('message', listener as (m: unknown) => void),
-};
+const inWorkerThread = parentPort !== null;
+
+// Started by MatchWorkerPool (worker_threads) or child_process.fork fallback
+const link: Link = inWorkerThread
+  ? {
+      send: (m) => parentPort!.postMessage(m),
+      onMessage: (listener) => void parentPort!.on('message', listener as (m: unknown) => void),
+    }
+  : {
+      send: (m) => void process.send!(m),
+      onMessage: (listener) => void process.on('message', listener as (m: unknown) => void),
+    };
+
 // Without the parent nothing enforces the spending cap, so stop at once
-process.on('disconnect', () => process.exit(1));
-link.onMessage((m: { type: string; job: MatchJob }) => {
+if (!inWorkerThread) {
+  process.on('disconnect', () => process.exit(1));
+}
+
+// One shared remoteSpending client per persistent worker avoids leaking message listeners across jobs
+const budget = remoteSpending(link);
+
+link.onMessage((m: ToWorker) => {
+  if (m.type === 'shutdown') {
+    if (inWorkerThread) parentPort!.close();
+    else process.exit(0);
+    return;
+  }
   if (m.type !== 'start') return;
-  play(m.job, link).then(
-    (result) => process.send!({ type: 'result', result }, () => process.exit(0)),
+  const jobId = m.jobId ?? 0;
+  play(m.job, budget).then(
+    (result) => {
+      link.send({ type: 'result', jobId, result } satisfies FromWorker);
+    },
     (e) => {
-      console.error(e);
-      process.exit(1);
+      link.send({
+        type: 'error',
+        jobId,
+        message: e instanceof Error ? e.message : String(e),
+      } satisfies FromWorker);
     }
   );
 });
-link.send({ type: 'ready' });
+
+link.send({ type: 'ready' } satisfies FromWorker);

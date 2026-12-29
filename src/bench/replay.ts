@@ -28,6 +28,7 @@ export interface SavedMatch {
     maxUsd?: number;
     games?: number;
     parallel?: number;
+    maxPerModel?: number;
   };
 }
 

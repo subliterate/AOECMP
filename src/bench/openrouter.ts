@@ -264,7 +264,7 @@ export function openRouterPolicy(opts: OpenRouterOptions): Policy {
     const worst = worstCaseUsd(model, SYSTEM_PROMPT.length + prompt.length + JSON.stringify(ORDERS_SCHEMA).length, maxTokens);
 
     for (let attempt = 1; ; attempt++) {
-      await budget.hold(worst);
+      await budget.hold(worst, model.id);
       const record: CallRecord = {
         playerId: obs.you.playerId,
         ...(meta?.tick !== undefined ? { askedTick: meta.tick } : {}),
@@ -288,7 +288,7 @@ export function openRouterPolicy(opts: OpenRouterOptions): Policy {
       };
       const finish = (costUsd: number): PolicyReply => {
         record.costUsd = costUsd;
-        budget.settle(worst, costUsd);
+        budget.settle(worst, costUsd, model.id);
         calls.push(record);
         const { latencyMs, inputTokens, outputTokens } = record;
         return { orders: record.content, latencyMs, inputTokens, outputTokens, costUsd };

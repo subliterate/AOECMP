@@ -17,6 +17,11 @@ export interface MatchOptions {
   decisionEverySec?: number;
   /** Stop without a winner after this many game seconds */
   maxSec?: number;
+  /**
+   * Yield to the event loop every N ticks so matches multiplexed onto one worker thread cannot
+   * block each other's API response timers. 0 (default) runs without yielding.
+   */
+  yieldEveryTicks?: number;
 }
 
 /** Thrown when a match cannot be finished fairly; carries the match so far. */
@@ -38,6 +43,11 @@ function toTicks(sec: number): number {
   return Math.ceil(sec / SIM_DT - 1e-9);
 }
 
+const yieldEventLoop: () => Promise<void> =
+  typeof setImmediate === 'function'
+    ? () => new Promise((resolve) => setImmediate(resolve))
+    : () => new Promise((resolve) => setTimeout(resolve, 0));
+
 /**
  * Play a match headlessly. The game waits while a model thinks, then charges the reply's latency in
  * game time: orders based on what the model saw at tick T take effect at T + latency. Slow models
@@ -46,7 +56,7 @@ function toTicks(sec: number): number {
 export async function runMatch(
   config: CompetitionConfig,
   policies: Policies,
-  { decisionEverySec = 15, maxSec = 3600 }: MatchOptions = {}
+  { decisionEverySec = 15, maxSec = 3600, yieldEveryTicks = 0 }: MatchOptions = {}
 ): Promise<WorldState> {
   const matchConfig = structuredClone(config);
   for (const id of PLAYER_IDS) matchConfig.slots[id].control = policies[id] ? 'orders' : 'scripted';
@@ -54,6 +64,8 @@ export async function runMatch(
   const nextAsk = [FIRST_ASK_TICK, FIRST_ASK_TICK, FIRST_ASK_TICK];
   const pending: ({ tick: number; reply: PolicyReply } | null)[] = [null, null, null];
   const maxTicks = toTicks(maxSec);
+  const yieldStep = Math.max(0, Math.floor(yieldEveryTicks));
+  let ticksSinceYield = 0;
 
   while (!world.victory && world.tickCount < maxTicks) {
     const now = world.tickCount;
@@ -75,6 +87,7 @@ export async function runMatch(
         pending[id] = { tick: now + toTicks(reply.latencyMs / 1000), reply };
         nextAsk[id] = now + toTicks(decisionEverySec);
       });
+      ticksSinceYield = 0;
     }
     for (const id of PLAYER_IDS) {
       const due = pending[id];
@@ -84,6 +97,10 @@ export async function runMatch(
       if (world.players[id].alive) submitOrders(world, id, orders, { latencyMs, inputTokens, outputTokens, costUsd });
     }
     stepSimulation(world);
+    if (yieldStep > 0 && ++ticksSinceYield >= yieldStep) {
+      ticksSinceYield = 0;
+      await yieldEventLoop();
+    }
   }
   return world;
 }

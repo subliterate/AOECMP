@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
+import { rename, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { CIVILIZATIONS } from '../data/civilizations';
 import { createDefaultConfig } from '../data/presets';
@@ -6,21 +7,25 @@ import { CivId, CompetitionConfig } from '../engine/types';
 import { Budget } from './budget';
 import {
   deleteSavedMatchFiles,
-  inspectSavedMatchFiles,
-  rebuildBenchIndex,
-  renderMatchChains,
   resolveDeleteTargets,
   resolveInspectFiles,
   shouldWriteHtmlDirectory,
+  summarizeSavedMatch,
+  syncBenchIndex,
   writeChainsOutput,
-  writeHtmlPagesOutput,
 } from './chainCli';
+import {
+  inspectSavedMatchFilesParallel,
+  renderMatchChainsAsync,
+  writeHtmlPagesOutputParallel,
+} from './chainParallel';
 import { planBenchCli } from './cliPlan';
-import { playInProcess, runPool } from './matchProcess';
+import { MatchWorkerPool, runPool } from './matchProcess';
 import type { MatchResult } from './matchWorker';
 import { fetchKeyLimit, fetchModelList, fetchModels, worstCaseUsd } from './openrouter';
 import { SYSTEM_PROMPT } from './prompt';
 import { SavedMatch } from './replay';
+import { defaultParallelism } from './workerRuntime';
 
 function fail(message: string): never {
   console.error(message);
@@ -40,9 +45,10 @@ function benchConfig(seed: string, civ: CivId, minutes: number, players: string[
   return config;
 }
 
-/** The list the web page shows. Rebuilt from the folder each time, so deleted files drop out. */
-function writeIndex(): void {
-  rebuildBenchIndex('bench-results');
+/** Incrementally refreshes bench-results/index.json without stalling parallel match workers. */
+function updateIndex(file: string, savedMatch: SavedMatch): void {
+  const name = basename(file);
+  syncBenchIndex('bench-results', new Map([[name, summarizeSavedMatch(name, savedMatch)]]));
 }
 
 async function main(): Promise<void> {
@@ -63,12 +69,12 @@ async function main(): Promise<void> {
   if (plan.kind === 'chains') {
     const files = resolveInspectFiles(plan.target);
     if (shouldWriteHtmlDirectory(plan.chainOptions)) {
-      const res = writeHtmlPagesOutput(files, plan.chainOptions);
+      const res = await writeHtmlPagesOutputParallel(files, plan.chainOptions, undefined, plan.parallel);
       console.log(`Wrote index page: ${res.indexPath}`);
       console.log(`Wrote ${res.pagePaths.length} separate full-page HTML match report${res.pagePaths.length === 1 ? '' : 's'} in ${res.outDir}`);
       return;
     }
-    const rendered = inspectSavedMatchFiles(files, plan.chainOptions);
+    const rendered = await inspectSavedMatchFilesParallel(files, plan.chainOptions, plan.parallel);
     if (plan.chainOptions.outPath) {
       writeChainsOutput(plan.chainOptions.outPath, rendered);
       console.log(`Wrote ${files.length} match chain report${files.length === 1 ? '' : 's'} (${plan.chainOptions.format}) to ${plan.chainOptions.outPath}`);
@@ -81,7 +87,7 @@ async function main(): Promise<void> {
   if (plan.kind !== 'play') return;
 
   const { matchups, models, settings, chainOptions } = plan;
-  const { maxUsd, games, parallel, minutes, every, effort, maxTokens, civ, seed: baseSeed, dryRun } = settings;
+  const { maxUsd, games, parallel, maxPerModel, minutes, every, effort, maxTokens, civ, seed: baseSeed, dryRun } = settings;
   const totalMatches = matchups.length * games;
 
   for (const m of models.values()) {
@@ -110,7 +116,7 @@ async function main(): Promise<void> {
     if (left !== null) console.log(`Key limit remaining: $${left.toFixed(2)}`);
   }
 
-  const budget = new Budget(maxUsd);
+  const budget = new Budget(maxUsd, maxPerModel);
   const wins = new Map([...new Set(matchups.flatMap((m) => m.players))].map((p) => [p, 0]));
   const failures: string[] = [];
   const savedFiles: string[] = [];
@@ -128,7 +134,26 @@ async function main(): Promise<void> {
     }
   }
 
-  const playGame = async ({ globalIdx, trioIdx, gameInTrio }: ScheduledGame): Promise<boolean> => {
+  const cpuThreads = defaultParallelism();
+  const logicalConcurrency = Math.max(1, Math.min(parallel, schedule.length));
+  const workerCount = Math.max(1, Math.min(logicalConcurrency, cpuThreads));
+  const multiplexed = logicalConcurrency > workerCount;
+  const yieldEveryTicks = multiplexed ? 25 : 0;
+  const perModelTag = maxPerModel !== undefined ? `, --max-per-model ${maxPerModel}` : '';
+  if (multiplexed) {
+    console.log(
+      `Running ${totalMatches} matches (${logicalConcurrency} concurrent multiplexed across ${workerCount} CPU worker thread${workerCount === 1 ? '' : 's'}${perModelTag}).`
+    );
+  } else if (totalMatches > 1 || maxPerModel !== undefined) {
+    console.log(
+      `Running ${totalMatches} match${totalMatches === 1 ? '' : 'es'} across ${workerCount} CPU worker thread${workerCount === 1 ? '' : 's'} (--parallel ${parallel}/${cpuThreads}${perModelTag}).`
+    );
+  }
+
+  const pool = await MatchWorkerPool.create(workerCount, budget);
+  const serializedModels = Object.fromEntries(models);
+
+  const playGame = async ({ globalIdx, trioIdx, gameInTrio }: ScheduledGame, laneIdx: number): Promise<boolean> => {
     const matchup = matchups[trioIdx];
     // Every three games of a trio share a map, with each player taking each slot once
     const lineup = [0, 1, 2].map((slot) => matchup.players[(slot + gameInTrio) % 3]);
@@ -138,18 +163,16 @@ async function main(): Promise<void> {
     console.log(`Started ${title}`);
     let result: MatchResult;
     try {
-      result = await playInProcess(
-        {
-          config: benchConfig(seed, civ, minutes, lineup),
-          lineup,
-          models: Object.fromEntries(models),
-          effort,
-          maxTokens,
-          every,
-          minutes,
-        },
-        budget
-      );
+      result = await pool.runOnLane(laneIdx, {
+        config: benchConfig(seed, civ, minutes, lineup),
+        lineup,
+        models: serializedModels,
+        effort,
+        maxTokens,
+        every,
+        minutes,
+        yieldEveryTicks,
+      });
     } catch (e) {
       failures.push(`Match ${globalIdx + 1}${trioTag}: ${e instanceof Error ? e.message : String(e)}`);
       return false;
@@ -171,20 +194,27 @@ async function main(): Promise<void> {
       maxUsd,
       games,
       parallel,
+      ...(maxPerModel !== undefined ? { maxPerModel } : {}),
       ...(matchup.grouping ? { grouping: matchup.grouping } : {}),
     };
     const savedMatch: SavedMatch & Record<string, unknown> = { savedAt, settings: savedSettings, ...result };
-    writeFileSync(file, JSON.stringify(savedMatch, null, 1));
-    writeIndex();
+    const tmpFile = `${file}.tmp`;
+    await writeFile(tmpFile, JSON.stringify(savedMatch, null, 1));
+    await rename(tmpFile, file);
+    updateIndex(file, savedMatch);
     savedFiles.push(file);
+
+    const renderedLiveChains =
+      chainOptions?.enabled && !chainOptions.outPath && chainOptions.format !== 'html-pages'
+        ? await renderMatchChainsAsync(savedMatch, chainOptions, basename(file), workerCount > 1)
+        : null;
 
     console.log(`\nFinished ${title}`);
     console.log(aborted ? `NO RESULT: ${aborted}` : `Winner: ${winner ?? 'none'} (${victory?.reason ?? 'time ran out'}) after ${Math.round(ticks * simDt)}s of game time`);
     console.table(result.standings.map((s) => ({ ...s, costUsd: s.costUsd.toFixed(4) })));
     console.log(`Spent $${result.spentUsd.toFixed(4)}. Saved ${file}`);
-    if (chainOptions?.enabled && !chainOptions.outPath && chainOptions.format !== 'html-pages') {
-      const { rendered } = renderMatchChains(savedMatch, chainOptions, basename(file));
-      console.log(`\n${rendered}\n`);
+    if (renderedLiveChains !== null) {
+      console.log(`\n${renderedLiveChains}\n`);
     } else if (!chainOptions?.enabled) {
       console.log(`Inspect full CoT & decision chains: npm run chains -- ${basename(file)}`);
     }
@@ -197,14 +227,19 @@ async function main(): Promise<void> {
     return true;
   };
 
-  await runPool(schedule, parallel, playGame);
+  try {
+    await runPool(schedule, logicalConcurrency, playGame);
+  } finally {
+    await pool.close();
+  }
 
+  const exportWorkers = Math.min(parallel, cpuThreads);
   if (chainOptions && (chainOptions.outPath || chainOptions.format === 'html-pages') && savedFiles.length > 0) {
     if (shouldWriteHtmlDirectory(chainOptions)) {
-      const res = writeHtmlPagesOutput(savedFiles.sort(), chainOptions);
+      const res = await writeHtmlPagesOutputParallel(savedFiles.sort(), chainOptions, undefined, exportWorkers);
       console.log(`Wrote index page (${res.indexPath}) and ${res.pagePaths.length} separate full-page HTML report(s) in ${res.outDir}`);
     } else if (chainOptions.outPath) {
-      const combined = inspectSavedMatchFiles(savedFiles.sort(), chainOptions);
+      const combined = await inspectSavedMatchFilesParallel(savedFiles.sort(), chainOptions, exportWorkers);
       writeChainsOutput(chainOptions.outPath, combined);
       console.log(`Wrote decision chains (${chainOptions.format}) to ${chainOptions.outPath}`);
     }

@@ -1066,7 +1066,7 @@ function withinSpread(space: Space, spreads: number[]): boolean {
   return max === null || spreads.every((s) => Number.isNaN(s) || s <= max + 1e-12);
 }
 
-interface Candidate {
+export interface Candidate {
   idx: number[];
   score: number;
   spreads: number[];
@@ -1143,7 +1143,7 @@ export interface Group {
  * group are similar on --tie-at (default 2) or more characteristics — even if the third model sits
  * between them on mean position — their connected component has its seats decided by breakTie.
  */
-function toGroup(space: Space, c: Candidate): Group {
+export function toGroup(space: Space, c: Candidate): Group {
   const centroid = centroidDistances(space, c.idx);
   const cats = space.dims.filter((d) => d.c.kind === 'category');
   const seats = [...c.idx].sort((a, b) => {
@@ -1201,6 +1201,70 @@ export interface GroupResult {
 const choose = (n: number, k: number) => (k > n ? 0 : k === 0 ? 1 : k === 1 ? n : k === 2 ? (n * (n - 1)) / 2 : (n * (n - 1) * (n - 2)) / 6);
 
 /**
+ * Evaluates a strided slice (`x = offset, offset + stride, ...`) of unanchored 3-model combinations
+ * with exact branch-and-bound pruning. Used both directly (stride=1, offset=0) and across worker
+ * threads, where merging every slice's top-k with `compareCandidates` is guaranteed exact.
+ */
+export function findGroupCandidatesSlice(space: Space, stride = 1, offset = 0): Candidate[] {
+  const n = space.entries.length;
+  if (n < 3) return [];
+  const { opts } = space;
+  const top = opts.top;
+  const best: Candidate[] = [];
+  const worst = () => (best.length < top ? Infinity : best[best.length - 1].score);
+  const offer = (idx: number[]) => {
+    const spreads = new Array<number>(space.dims.length);
+    const score = scoreGroup(space, idx, spreads);
+    if (Number.isNaN(score) || !withinSpread(space, spreads)) return;
+    if (score > worst() + 1e-9) return;
+    const c: Candidate = { idx: [...idx].sort((a, b) => a - b), score, spreads };
+    let p = best.length;
+    while (p > 0 && compareCandidates(space, c, best[p - 1]) < 0) p--;
+    if (p >= top) return;
+    best.splice(p, 0, c);
+    if (best.length > top) best.pop();
+  };
+
+  // Sorting on the first numeric characteristic lets whole runs be skipped once even its spread is too big
+  const lead = opts.missing === 'exclude' ? space.dims.findIndex((d) => d.c.kind === 'number') : -1;
+  const order = [...Array(n).keys()];
+  if (lead >= 0) order.sort((a, b) => space.dims[lead].norm[a] - space.dims[lead].norm[b]);
+  const wsum = space.dims.reduce((a, d) => a + d.weight, 0);
+  const { wmax } = space;
+  const leadFactor = lead >= 0 ? space.dims[lead].weight / (opts.combine === 'mean' ? wsum : wmax) : 0;
+  const leadNorm = lead >= 0 ? space.dims[lead].norm : null;
+  // The spread of a pair never exceeds that of a group containing it
+  const pairBound = (i: number, j: number): number => {
+    if (opts.missing !== 'exclude') return 0;
+    let sum = 0;
+    let mx = 0;
+    for (const d of space.dims) {
+      const s = d.c.kind === 'number' ? Math.abs(d.norm[i] - d.norm[j]) : d.code[i] === d.code[j] ? 0 : 0.5;
+      if (opts.maxSpread !== null && s > opts.maxSpread + 1e-12) return Infinity;
+      sum += d.weight * s;
+      mx = Math.max(mx, (d.weight / wmax) * s);
+    }
+    return opts.combine === 'mean' ? sum / wsum : mx;
+  };
+  const skipped = (i: number, j: number) =>
+    leadNorm !== null && opts.maxSpread !== null && Math.abs(leadNorm[j] - leadNorm[i]) > opts.maxSpread + 1e-12;
+  for (let x = offset; x < n; x += stride) {
+    const i = order[x];
+    for (let y = x + 1; y < n; y++) {
+      const j = order[y];
+      if (leadNorm && (leadFactor * (leadNorm[j] - leadNorm[i]) > worst() + 1e-9 || skipped(i, j))) break;
+      if (!differs(space, i, j) || pairBound(i, j) > worst() + 1e-9) continue;
+      for (let z = y + 1; z < n; z++) {
+        const k = order[z];
+        if (leadNorm && (leadFactor * (leadNorm[k] - leadNorm[i]) > worst() + 1e-9 || skipped(i, k))) break;
+        if (differs(space, i, k) && differs(space, j, k)) offer([i, j, k]);
+      }
+    }
+  }
+  return best;
+}
+
+/**
  * The --top most alike groups of three, considering every combination of three models in the pool.
  * Combinations are skipped only when a lower bound proves they cannot make the list.
  */
@@ -1222,6 +1286,10 @@ export function findGroups(pool: Entry[], chars: Map<string, Characteristic>, op
   });
   if (n < 3) return result([]);
 
+  if (!anchors.length) {
+    return result(findGroupCandidatesSlice(space, 1, 0).map((c) => toGroup(space, c)));
+  }
+
   const top = opts.top;
   const best: Candidate[] = [];
   const worst = () => (best.length < top ? Infinity : best[best.length - 1].score);
@@ -1238,54 +1306,16 @@ export function findGroups(pool: Entry[], chars: Map<string, Characteristic>, op
     if (best.length > top) best.pop();
   };
 
-  if (anchors.length) {
-    const rest = [...Array(n).keys()].filter((i) => !anchors.includes(i));
-    if (anchors.length === 2 && !differs(space, anchors[0], anchors[1])) return result([]);
-    if (anchors.length === 2) {
-      for (const k of rest) if (differs(space, anchors[0], k) && differs(space, anchors[1], k)) offer([anchors[0], anchors[1], k]);
-    } else {
-      const a = anchors[0];
-      for (let x = 0; x < rest.length; x++) {
-        if (!differs(space, a, rest[x])) continue;
-        for (let y = x + 1; y < rest.length; y++) {
-          if (differs(space, a, rest[y]) && differs(space, rest[x], rest[y])) offer([a, rest[x], rest[y]]);
-        }
-      }
-    }
+  const rest = [...Array(n).keys()].filter((i) => !anchors.includes(i));
+  if (anchors.length === 2 && !differs(space, anchors[0], anchors[1])) return result([]);
+  if (anchors.length === 2) {
+    for (const k of rest) if (differs(space, anchors[0], k) && differs(space, anchors[1], k)) offer([anchors[0], anchors[1], k]);
   } else {
-    // Sorting on the first numeric characteristic lets whole runs be skipped once even its spread is too big
-    const lead = opts.missing === 'exclude' ? space.dims.findIndex((d) => d.c.kind === 'number') : -1;
-    const order = [...Array(n).keys()];
-    if (lead >= 0) order.sort((a, b) => space.dims[lead].norm[a] - space.dims[lead].norm[b]);
-    const wsum = space.dims.reduce((a, d) => a + d.weight, 0);
-    const { wmax } = space;
-    const leadFactor = lead >= 0 ? space.dims[lead].weight / (opts.combine === 'mean' ? wsum : wmax) : 0;
-    const leadNorm = lead >= 0 ? space.dims[lead].norm : null;
-    // The spread of a pair never exceeds that of a group containing it
-    const pairBound = (i: number, j: number): number => {
-      if (opts.missing !== 'exclude') return 0;
-      let sum = 0;
-      let mx = 0;
-      for (const d of space.dims) {
-        const s = d.c.kind === 'number' ? Math.abs(d.norm[i] - d.norm[j]) : d.code[i] === d.code[j] ? 0 : 0.5;
-        if (opts.maxSpread !== null && s > opts.maxSpread + 1e-12) return Infinity;
-        sum += d.weight * s;
-        mx = Math.max(mx, (d.weight / wmax) * s);
-      }
-      return opts.combine === 'mean' ? sum / wsum : mx;
-    };
-    const skipped = (i: number, j: number) => leadNorm !== null && opts.maxSpread !== null && Math.abs(leadNorm[j] - leadNorm[i]) > opts.maxSpread + 1e-12;
-    for (let x = 0; x < n; x++) {
-      const i = order[x];
-      for (let y = x + 1; y < n; y++) {
-        const j = order[y];
-        if (leadNorm && (leadFactor * (leadNorm[j] - leadNorm[i]) > worst() + 1e-9 || skipped(i, j))) break;
-        if (!differs(space, i, j) || pairBound(i, j) > worst() + 1e-9) continue;
-        for (let z = y + 1; z < n; z++) {
-          const k = order[z];
-          if (leadNorm && (leadFactor * (leadNorm[k] - leadNorm[i]) > worst() + 1e-9 || skipped(i, k))) break;
-          if (differs(space, i, k) && differs(space, j, k)) offer([i, j, k]);
-        }
+    const a = anchors[0];
+    for (let x = 0; x < rest.length; x++) {
+      if (!differs(space, a, rest[x])) continue;
+      for (let y = x + 1; y < rest.length; y++) {
+        if (differs(space, a, rest[y]) && differs(space, rest[x], rest[y])) offer([a, rest[x], rest[y]]);
       }
     }
   }

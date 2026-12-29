@@ -88,7 +88,8 @@ Keep the `--` after `bench`, or npm takes the options for itself.
 | `--players a,b,c` | Three players: OpenRouter model ids, `baseline` or `bot` | required unless `--by` is used |
 | `--max-usd` | Spending cap for all matches of the command together | `2` |
 | `--games` | Matches to play, rotating starting positions | `1` |
-| `--parallel` | Matches to play at the same time, at most one per processor core | `1` |
+| `--parallel` | Concurrent matches (`<n>`, `all`, or `<k>x` multiplier); OpenRouter runs can multiplex above CPU count (e.g. `48` or `4x`) across worker threads | all CPU cores/threads |
+| `--max-per-model` | Max simultaneous in-flight API calls to any single OpenRouter model across all parallel matches | unlimited |
 | `--minutes` | Time limit, in game minutes | `12` |
 | `--every` | Game seconds between a model's decisions | `15` |
 | `--effort` | Reasoning effort for every model; supported levels vary by model | `low` |
@@ -159,8 +160,10 @@ When two or three models in a chosen group are similar (within `--tolerance`, de
 ### Comparing models fairly
 
 ```bash
-npm run bench -- --players anthropic/claude-haiku-5.5,openai/gpt-6-luna,google/gemini-4-hydrogen --games 12 --parallel 2 --max-usd 5
+npm run bench -- --players anthropic/claude-haiku-5.5,openai/gpt-6-luna,google/gemini-4-hydrogen --games 12 --max-usd 5
 ```
+
+- All available CPU cores/threads are used automatically across matches, combinatorial `--by` sweeps, and `--inspect` / `npm run chains`. For OpenRouter runs, you can also multiplex multiple matches per worker thread (for example `--parallel 4x` or `--parallel 48`) and cap per-model concurrency with `--max-per-model <n>` to prevent server-side queueing or `HTTP 429`.
 
 - Use a multiple of 3 for `--games`. Each group of three shares a map, and every model plays each starting position once.
 - A few matches are not enough to rank models. Play many, on several maps.

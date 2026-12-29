@@ -416,10 +416,45 @@ function dealDamageToBuilding(world: WorldState, attackerOwnerId: 0 | 1 | 2, tar
   }
 }
 
+const RESOURCE_KEYS: readonly ResourceType[] = ['food', 'wood', 'gold', 'stone'];
+
+function revealFogCircle(
+  world: WorldState,
+  grid: Uint8Array,
+  cellW: number,
+  cellH: number,
+  visionMult: number,
+  wx: number,
+  wy: number,
+  sight: number
+): void {
+  const r = sight * visionMult;
+  const minC = Math.max(0, Math.floor((wx - r) / cellW));
+  const maxC = Math.min(world.fogCols - 1, Math.floor((wx + r) / cellW));
+  const minR = Math.max(0, Math.floor((wy - r) / cellH));
+  const maxR = Math.min(world.fogRows - 1, Math.floor((wy + r) / cellH));
+  const rSq = r * r;
+  const fogCols = world.fogCols;
+  for (let row = minR; row <= maxR; row++) {
+    const cy = (row + 0.5) * cellH;
+    const dy = cy - wy;
+    const dySq = dy * dy;
+    const rowOff = row * fogCols;
+    for (let col = minC; col <= maxC; col++) {
+      const cx = (col + 0.5) * cellW;
+      const dx = cx - wx;
+      if (dx * dx + dySq <= rSq) {
+        grid[rowOff + col] = 2;
+      }
+    }
+  }
+}
+
 function updateFogGrids(world: WorldState): void {
   if (world.config.fogMode === 'all_visible') return;
   const cellW = world.width / world.fogCols;
   const cellH = world.height / world.fogRows;
+  const dynGlobal = getGlobalDynamicModifiers(world.config.activeFeatures);
 
   for (const player of world.players) {
     if (!player.alive) continue;
@@ -429,37 +464,15 @@ function updateFogGrids(world: WorldState): void {
       if (grid[i] === 2) grid[i] = 1;
     }
 
-    // Long-context / multimodal models gain slightly wider effective sight awareness
-    const dynGlobal = getGlobalDynamicModifiers(world.config.activeFeatures);
     // Order-driven players get no benchmark-derived bonus: only their orders may set them apart
     const traitSight = player.command ? 1 : 0.92 + (player.model.rtsProfile.mapVision / 100) * 0.28;
     const visionMult = traitSight * dynGlobal.sightMult;
 
-    const reveal = (wx: number, wy: number, sight: number) => {
-      const r = sight * visionMult;
-      const minC = Math.max(0, Math.floor((wx - r) / cellW));
-      const maxC = Math.min(world.fogCols - 1, Math.floor((wx + r) / cellW));
-      const minR = Math.max(0, Math.floor((wy - r) / cellH));
-      const maxR = Math.min(world.fogRows - 1, Math.floor((wy + r) / cellH));
-      const rSq = r * r;
-      for (let row = minR; row <= maxR; row++) {
-        const cy = (row + 0.5) * cellH;
-        const dy = cy - wy;
-        for (let col = minC; col <= maxC; col++) {
-          const cx = (col + 0.5) * cellW;
-          const dx = cx - wx;
-          if (dx * dx + dy * dy <= rSq) {
-            grid[row * world.fogCols + col] = 2;
-          }
-        }
-      }
-    };
-
     for (const u of world.units) {
-      if (u.ownerId === player.id) reveal(u.x, u.y, UNIT_DEFS[u.type].sight);
+      if (u.ownerId === player.id) revealFogCircle(world, grid, cellW, cellH, visionMult, u.x, u.y, UNIT_DEFS[u.type].sight);
     }
     for (const b of world.buildings) {
-      if (b.ownerId === player.id) reveal(b.x, b.y, BUILDING_DEFS[b.type].sight);
+      if (b.ownerId === player.id) revealFogCircle(world, grid, cellW, cellH, visionMult, b.x, b.y, BUILDING_DEFS[b.type].sight);
     }
   }
 }
@@ -762,32 +775,14 @@ function checkVictoryConditions(world: WorldState, dt: number): VictoryResult | 
 /** Game seconds per tick. Changing this changes match outcomes, so results only compare at equal values. */
 export const SIM_DT = 0.05;
 
-/** Advance the match by exactly one tick. Takes no time step, so callers cannot affect the outcome. */
-export function stepSimulation(world: WorldState): void {
-  if (world.victory) return;
+type GlobalDynamicMods = ReturnType<typeof getGlobalDynamicModifiers>;
 
-  world.tickCount += 1;
-  world.timeSec = world.tickCount * SIM_DT;
-
-  // 1. Run AI Decision Cycles when each model's benchmarked decision cadence triggers
-  for (const player of world.players) {
-    if (!player.alive) continue;
-    if (player.command) {
-      if (world.tickCount % EXECUTE_EVERY_TICKS === 0) executeOrders(world, player, player.command);
-    } else if (world.timeSec >= player.nextDecisionAt) {
-      runAiDecisionCycle(world, player);
-    }
-  }
-
-  // 2. Age Advancement Progress, Passive Skyfall Trickles, Relic Gold & Live Council Deliberations
-  tickCouncilDeliberations(world);
-  const dynGlobal = getGlobalDynamicModifiers(world.config.activeFeatures);
-
+function stepPlayerEconomyAndAges(world: WorldState, dynGlobal: GlobalDynamicMods): void {
   for (const player of world.players) {
     if (!player.alive) continue;
 
     // Dynamic Voted Feature: Passive Skyfall Resource Trickles
-    for (const rKey of ['food', 'wood', 'gold', 'stone'] as ResourceType[]) {
+    for (const rKey of RESOURCE_KEYS) {
       const trick = dynGlobal.passiveTrickles[rKey];
       if (trick > 0) {
         const gain = trick * SIM_DT;
@@ -838,8 +833,9 @@ export function stepSimulation(world: WorldState): void {
       }
     }
   }
+}
 
-  // 3. Buildings: Training Queues, Dynamic Auto-Repair & Defensive/Weaponized Fire
+function stepBuildings(world: WorldState, dynGlobal: GlobalDynamicMods): void {
   for (const b of world.buildings) {
     if (!b.complete) continue;
     const owner = world.players[b.ownerId];
@@ -920,8 +916,9 @@ export function stepSimulation(world: WorldState): void {
       }
     }
   }
+}
 
-  // 4. Units: Gathering, Building, Relic Carrying, Healing, & Combat
+function stepUnits(world: WorldState, dynGlobal: GlobalDynamicMods): void {
   for (const u of world.units) {
     if (u.hp <= 0) continue;
     const owner = world.players[u.ownerId];
@@ -1288,13 +1285,17 @@ export function stepSimulation(world: WorldState): void {
       u.state = 'idle';
     }
   }
+}
 
-  // 5. Soft Unit Separation (keeps armies legible & organic)
-  for (let i = 0; i < world.units.length; i++) {
-    const a = world.units[i];
+function separateUnits(world: WorldState): void {
+  const units = world.units;
+  const maxX = world.width - 20;
+  const maxY = world.height - 20;
+  for (let i = 0; i < units.length; i++) {
+    const a = units[i];
     if (a.hp <= 0) continue;
-    for (let j = i + 1; j < world.units.length; j++) {
-      const b = world.units[j];
+    for (let j = i + 1; j < units.length; j++) {
+      const b = units[j];
       if (b.hp <= 0) continue;
       const dx = b.x - a.x;
       const dy = b.y - a.y;
@@ -1304,15 +1305,16 @@ export function stepSimulation(world: WorldState): void {
         const push = (14 - d) * 0.16;
         const px = (dx / d) * push;
         const py = (dy / d) * push;
-        a.x = Math.max(20, Math.min(world.width - 20, a.x - px));
-        a.y = Math.max(20, Math.min(world.height - 20, a.y - py));
-        b.x = Math.max(20, Math.min(world.width - 20, b.x + px));
-        b.y = Math.max(20, Math.min(world.height - 20, b.y + py));
+        a.x = Math.max(20, Math.min(maxX, a.x - px));
+        a.y = Math.max(20, Math.min(maxY, a.y - py));
+        b.x = Math.max(20, Math.min(maxX, b.x + px));
+        b.y = Math.max(20, Math.min(maxY, b.y + py));
       }
     }
   }
+}
 
-  // 6. Update Projectiles & Splash Impacts
+function stepProjectiles(world: WorldState): void {
   for (let i = world.projectiles.length - 1; i >= 0; i--) {
     const proj = world.projectiles[i];
     proj.progress += SIM_DT / proj.duration;
@@ -1353,11 +1355,27 @@ export function stepSimulation(world: WorldState): void {
       world.projectiles.splice(i, 1);
     }
   }
+}
 
-  // 7. Prune Dead Entities & Depleted Nodes & Expired VFX
-  world.units = world.units.filter((u) => u.hp > 0);
-  world.buildings = world.buildings.filter((b) => b.hp > 0);
-  world.resourceNodes = world.resourceNodes.filter((n) => n.amount > 0.5);
+function pruneEntitiesAndEffects(world: WorldState): void {
+  for (let i = 0; i < world.units.length; i++) {
+    if (world.units[i].hp <= 0) {
+      world.units = world.units.filter((u) => u.hp > 0);
+      break;
+    }
+  }
+  for (let i = 0; i < world.buildings.length; i++) {
+    if (world.buildings[i].hp <= 0) {
+      world.buildings = world.buildings.filter((b) => b.hp > 0);
+      break;
+    }
+  }
+  for (let i = 0; i < world.resourceNodes.length; i++) {
+    if (world.resourceNodes[i].amount <= 0.5) {
+      world.resourceNodes = world.resourceNodes.filter((n) => n.amount > 0.5);
+      break;
+    }
+  }
 
   for (let i = world.effects.length - 1; i >= 0; i--) {
     world.effects[i].age += SIM_DT;
@@ -1365,6 +1383,79 @@ export function stepSimulation(world: WorldState): void {
       world.effects.splice(i, 1);
     }
   }
+}
+
+function recordTimelineSample(world: WorldState): void {
+  updateScoresAndPop(world);
+  const vilCounts: [number, number, number] = [0, 0, 0];
+  const armyVals: [number, number, number] = [0, 0, 0];
+  for (const u of world.units) {
+    if (u.type === 'villager') {
+      vilCounts[u.ownerId]++;
+    } else {
+      armyVals[u.ownerId] += getResourceBagTotal(UNIT_DEFS[u.type].cost);
+    }
+  }
+  world.timeline.push({
+    timeSec: Math.round(world.timeSec),
+    scores: [world.players[0].score, world.players[1].score, world.players[2].score],
+    armyValues: armyVals,
+    villagers: vilCounts,
+    resourcesPerMin: [
+      world.players[0].telemetry.resourcesPerMin,
+      world.players[1].telemetry.resourcesPerMin,
+      world.players[2].telemetry.resourcesPerMin,
+    ],
+    kills: [
+      world.players[0].telemetry.unitsKilled,
+      world.players[1].telemetry.unitsKilled,
+      world.players[2].telemetry.unitsKilled,
+    ],
+    eapm: [
+      world.players[0].telemetry.currentEapm,
+      world.players[1].telemetry.currentEapm,
+      world.players[2].telemetry.currentEapm,
+    ],
+    tokensK: [
+      Number((world.players[0].telemetry.tokensUsed / 1000).toFixed(1)),
+      Number((world.players[1].telemetry.tokensUsed / 1000).toFixed(1)),
+      Number((world.players[2].telemetry.tokensUsed / 1000).toFixed(1)),
+    ],
+  });
+  if (world.timeline.length > 400) {
+    // Thin older points if marathon match
+    world.timeline = world.timeline.filter((_, idx) => idx % 2 === 0 || idx > world.timeline.length - 40);
+  }
+}
+
+/** Advance the match by exactly one tick. Takes no time step, so callers cannot affect the outcome. */
+export function stepSimulation(world: WorldState): void {
+  if (world.victory) return;
+
+  world.tickCount += 1;
+  world.timeSec = world.tickCount * SIM_DT;
+
+  // 1. Run AI Decision Cycles when each model's benchmarked decision cadence triggers
+  for (const player of world.players) {
+    if (!player.alive) continue;
+    if (player.command) {
+      if (world.tickCount % EXECUTE_EVERY_TICKS === 0) executeOrders(world, player, player.command);
+    } else if (world.timeSec >= player.nextDecisionAt) {
+      runAiDecisionCycle(world, player);
+    }
+  }
+
+  // 2. Age Advancement Progress, Passive Skyfall Trickles, Relic Gold & Live Council Deliberations
+  tickCouncilDeliberations(world);
+  const dynGlobal = getGlobalDynamicModifiers(world.config.activeFeatures);
+  stepPlayerEconomyAndAges(world, dynGlobal);
+
+  // 3-7. Buildings, Units, Soft Unit Separation, Projectiles, and Dead/Expired Pruning
+  stepBuildings(world, dynGlobal);
+  stepUnits(world, dynGlobal);
+  separateUnits(world);
+  stepProjectiles(world);
+  pruneEntitiesAndEffects(world);
 
   // 8. Periodic Fog Update, Score Calculation & Timeline Sampling
   if (world.tickCount % 6 === 0) {
@@ -1375,46 +1466,7 @@ export function stepSimulation(world: WorldState): void {
   // Record time-series snapshot every 5 simulated seconds
   const lastSampleTime = world.timeline.length > 0 ? world.timeline[world.timeline.length - 1].timeSec : -10;
   if (world.timeSec - lastSampleTime >= 5) {
-    updateScoresAndPop(world);
-    const vilCounts: [number, number, number] = [0, 0, 0];
-    const armyVals: [number, number, number] = [0, 0, 0];
-    for (const u of world.units) {
-      if (u.type === 'villager') {
-        vilCounts[u.ownerId]++;
-      } else {
-        armyVals[u.ownerId] += getResourceBagTotal(UNIT_DEFS[u.type].cost);
-      }
-    }
-    world.timeline.push({
-      timeSec: Math.round(world.timeSec),
-      scores: [world.players[0].score, world.players[1].score, world.players[2].score],
-      armyValues: armyVals,
-      villagers: vilCounts,
-      resourcesPerMin: [
-        world.players[0].telemetry.resourcesPerMin,
-        world.players[1].telemetry.resourcesPerMin,
-        world.players[2].telemetry.resourcesPerMin,
-      ],
-      kills: [
-        world.players[0].telemetry.unitsKilled,
-        world.players[1].telemetry.unitsKilled,
-        world.players[2].telemetry.unitsKilled,
-      ],
-      eapm: [
-        world.players[0].telemetry.currentEapm,
-        world.players[1].telemetry.currentEapm,
-        world.players[2].telemetry.currentEapm,
-      ],
-      tokensK: [
-        Number((world.players[0].telemetry.tokensUsed / 1000).toFixed(1)),
-        Number((world.players[1].telemetry.tokensUsed / 1000).toFixed(1)),
-        Number((world.players[2].telemetry.tokensUsed / 1000).toFixed(1)),
-      ],
-    });
-    if (world.timeline.length > 400) {
-      // Thin older points if marathon match
-      world.timeline = world.timeline.filter((_, idx) => idx % 2 === 0 || idx > world.timeline.length - 40);
-    }
+    recordTimelineSample(world);
   }
 
   // 9. Check Victory Conditions

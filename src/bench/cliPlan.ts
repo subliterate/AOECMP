@@ -1,4 +1,3 @@
-import { availableParallelism } from 'node:os';
 import { parseArgs } from 'node:util';
 import { CIVILIZATIONS } from '../data/civilizations';
 import { CivId } from '../engine/types';
@@ -12,9 +11,6 @@ import {
   CombinationRow,
   CombinationTierRow,
   Context,
-  everyCombination,
-  everyCombinationTiers,
-  findGroups,
   formatValue,
   formatWeighted,
   Group,
@@ -34,10 +30,12 @@ import {
   TierResult,
   Weighted,
 } from './lineup';
+import { everyCombinationParallel, everyCombinationTiersParallel, findGroupsParallel } from './lineupParallel';
 import { checkModels, ModelInfo, OpenRouterModel } from './openrouter';
 import type { ChainCliOptions } from './chainCli';
 import type { ChainFormat } from './decisionChain';
 import { SYSTEM_PROMPT } from './prompt';
+import { defaultParallelism } from './workerRuntime';
 
 export const HELP = `Play benchmark matches between three models on OpenRouter, group OpenRouter models
 into matched trios of three by any combination of characteristics, or inspect full
@@ -62,7 +60,10 @@ MATCH OPTIONS
   --players <a>,<b>,<c>       three players separated by commas (cannot be combined with --by)
   --max-usd <n>               spending cap in USD for all matches together         (default 2)
   --games <n>                 matches to play, rotating starting slots             (default 1; multiples of 3 even out slots)
-  --parallel <n>              matches to play at the same time, up to CPU cores    (default 1)
+  --parallel <n|all|Nx>       concurrent matches (default all CPU threads; OpenRouter runs
+                              can multiplex above CPU count, e.g. --parallel 48 or 4x)
+  --max-per-model <n>         max simultaneous in-flight API calls to any single model
+                              across all parallel matches (default unlimited)
   --minutes <n>               game time limit in minutes                           (default 12)
   --every <n>                 game seconds between model decisions                 (default 15)
   --effort <level>            reasoning effort sent to reasoning models            (default low)
@@ -284,6 +285,7 @@ export interface MatchSettings {
   maxUsd: number;
   games: number;
   parallel: number;
+  maxPerModel?: number;
   minutes: number;
   every: number;
   effort: string;
@@ -318,7 +320,7 @@ export interface SelectedMatchup {
 export type CliPlan =
   | { kind: 'help'; output: string }
   | { kind: 'inspect'; output: string }
-  | { kind: 'chains'; target: string; chainOptions: ChainCliOptions; output: string }
+  | { kind: 'chains'; target: string; chainOptions: ChainCliOptions; parallel: number; output: string }
   | { kind: 'delete'; target: string; dryRun: boolean; output: string }
   | {
       kind: 'play';
@@ -338,6 +340,26 @@ function positive(name: string, value: string, whole = false): number {
   const n = Number(value);
   if (!Number.isFinite(n) || n <= 0 || (whole && !Number.isInteger(n))) {
     throw new Error(`--${name} must be a positive ${whole ? 'whole ' : ''}number`);
+  }
+  return n;
+}
+
+function parseParallel(value: string | undefined, maxParallel: number): number {
+  const safeMax = Math.max(1, maxParallel);
+  if (value === undefined) return safeMax;
+  const lower = value.trim().toLowerCase();
+  if (lower === 'all' || lower === 'max' || lower === 'auto') return safeMax;
+  const mult = /^(\d+)x$/.exec(lower);
+  if (mult) {
+    const k = Number(mult[1]);
+    if (!Number.isInteger(k) || k <= 0) {
+      throw new Error('--parallel multiplier must be a positive whole number like 2x or 4x');
+    }
+    return k * safeMax;
+  }
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0 || !Number.isInteger(n)) {
+    throw new Error('--parallel must be a positive whole number, "all", or a multiplier like "4x"');
   }
   return n;
 }
@@ -544,7 +566,7 @@ export async function planBenchCli(
   rawArgv: string[],
   loadModelList: () => Promise<OpenRouterModel[]>,
   loadModelsById: (ids: string[], effort: string) => Promise<Map<string, ModelInfo>>,
-  maxParallel = availableParallelism()
+  maxParallel = defaultParallelism()
 ): Promise<CliPlan> {
   const cleanedArgs = rawArgv.filter((a) => a !== '--');
   const normalizedArgs: string[] = [];
@@ -567,7 +589,8 @@ export async function planBenchCli(
       players: { type: 'string' },
       'max-usd': { type: 'string', default: '2' },
       games: { type: 'string', default: '1' },
-      parallel: { type: 'string', default: '1' },
+      parallel: { type: 'string' },
+      'max-per-model': { type: 'string' },
       minutes: { type: 'string', default: '12' },
       every: { type: 'string', default: '15' },
       effort: { type: 'string', default: 'low' },
@@ -666,6 +689,10 @@ export async function planBenchCli(
     return { kind: 'delete', target: values.delete, dryRun: Boolean(values['dry-run']), output: '' };
   }
 
+  const safeMaxParallel = Math.max(1, maxParallel);
+  const parallel = parseParallel(values.parallel, safeMaxParallel);
+  const cpuParallel = Math.min(parallel, safeMaxParallel);
+
   // Saved-match chain inspection mode (`--inspect [target]` or standalone `--chains`)
   if (values.inspect !== undefined || (printChains && !values.players && !hasGroupingMode && !values.characteristics)) {
     if (values.players || hasGroupingMode || values.characteristics) {
@@ -674,8 +701,13 @@ export async function planBenchCli(
     if (positionals.length > 1 || (positionals.length === 1 && values.inspect && values.inspect !== 'latest')) {
       throw new Error(`Unexpected extra argument "${positionals[positionals.length - 1]}"`);
     }
+    if (parallel > safeMaxParallel) {
+      throw new Error(
+        `--parallel can be at most ${safeMaxParallel} on this computer, one per available CPU core/thread`
+      );
+    }
     const target = positionals[0] ?? values.inspect ?? 'latest';
-    return { kind: 'chains', target, chainOptions, output: '' };
+    return { kind: 'chains', target, chainOptions, parallel, output: '' };
   }
   if (positionals.length > 0) {
     throw new Error(`Unexpected argument "${positionals[0]}" (use --inspect ${positionals[0]} to inspect a saved match)`);
@@ -689,9 +721,8 @@ export async function planBenchCli(
 
   const maxUsd = positive('max-usd', values['max-usd']);
   const games = positive('games', values.games, true);
-  const parallel = positive('parallel', values.parallel, true);
-  // More matches than cores slow each other down without finishing sooner
-  if (parallel > maxParallel) throw new Error(`--parallel can be at most ${maxParallel} on this computer, one per processor core`);
+  const maxPerModel =
+    values['max-per-model'] !== undefined ? positive('max-per-model', values['max-per-model'], true) : undefined;
   const minutes = positive('minutes', values.minutes);
   const every = positive('every', values.every);
   const maxTokens = positive('max-tokens', values['max-tokens'], true);
@@ -701,6 +732,7 @@ export async function planBenchCli(
     maxUsd,
     games,
     parallel,
+    ...(maxPerModel !== undefined ? { maxPerModel } : {}),
     minutes,
     every,
     effort: values.effort,
@@ -716,6 +748,11 @@ export async function planBenchCli(
     const players = values.players.split(',').map((p) => p.trim());
     if (players.length !== 3 || players.some((p) => !p)) throw new Error('--players needs exactly three names separated by commas');
     const modelIds = players.filter((p) => p !== 'baseline' && p !== 'bot');
+    if (modelIds.length === 0 && parallel > safeMaxParallel) {
+      throw new Error(
+        `--parallel can be at most ${safeMaxParallel} on this computer when playing without OpenRouter models`
+      );
+    }
     const models = modelIds.length > 0 ? await loadModelsById(modelIds, values.effort) : new Map<string, ModelInfo>();
     return {
       kind: 'play',
@@ -852,7 +889,7 @@ export async function planBenchCli(
   };
 
   if (values['every-combination'] && values.tiers) {
-    const rows: CombinationTierRow[] = everyCombinationTiers(pool.entries, chars, groupOpts);
+    const rows: CombinationTierRow[] = await everyCombinationTiersParallel(pool.entries, chars, groupOpts, cpuParallel);
     const lines: string[] = [
       formatPoolSteps(pool, []),
       `Combinatorial tier sweep: ${rows.length} parameter combinations from --by ${by.map(formatWeighted).join(', ')} partitioned into disjoint tiers${explicitTop ? ` (showing up to ${explicitTop} per combination)` : ''} [scale: ${scale}, combine: ${combine}].`,
@@ -903,7 +940,7 @@ export async function planBenchCli(
   }
 
   if (values['every-combination']) {
-    const rows: CombinationRow[] = everyCombination(pool.entries, chars, groupOpts);
+    const rows: CombinationRow[] = await everyCombinationParallel(pool.entries, chars, groupOpts, cpuParallel);
     const multi = top > 1;
     const lines: string[] = [
       formatPoolSteps(pool, []),
@@ -992,7 +1029,7 @@ export async function planBenchCli(
     return finalizeSelections(chosenEntries, lines);
   }
 
-  const res: GroupResult = findGroups(pool.entries, chars, groupOpts);
+  const res: GroupResult = await findGroupsParallel(pool.entries, chars, groupOpts, cpuParallel);
   const lines: string[] = [
     formatPoolSteps(pool, res.dropped),
     `Evaluated ${res.possible.toLocaleString('en-US')} combinations of 3 across ${res.poolSize} models on ${by.map(formatWeighted).join(', ')}${differ.length ? ` (differ: ${differ.join(', ')})` : ''} [scale: ${scale}, combine: ${combine}].`,

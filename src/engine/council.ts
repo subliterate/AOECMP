@@ -723,7 +723,46 @@ export function shipNextBuild(state: PersistentBuildState): PersistentBuildState
 // GENERIC DYNAMIC FEATURE RULE EXECUTOR HELPERS (Used by RTS Engine!)
 // ============================================================================
 
+const EMPTY_EFFECTS: FeatureEffect[] = [];
+
+const DEFAULT_UNIT_MODS = {
+  hpMult: 1,
+  attackMult: 1,
+  speedMult: 1,
+  rangeMult: 1,
+  attackRateMult: 1,
+  armorFlat: 0,
+};
+
+const DEFAULT_BUILDING_MODS = {
+  hpMult: 1,
+  costMult: 1,
+  autoRepairPerSec: 0,
+  weaponOverride: null as {
+    kind: 'arrow' | 'flaming_bolt' | 'boulder';
+    damage: number;
+    range: number;
+    rate: number;
+  } | null,
+};
+
+const DEFAULT_GLOBAL_MODS = {
+  trainSpeedMult: 1,
+  gatherRateMult: 1,
+  carryCapMult: 1,
+  relicGoldMult: 1,
+  popCapBonus: 0,
+  sightMult: 1,
+  counterBonusMult: 1,
+  aoeMonkRadius: 0,
+  explosiveArrowRadius: 0,
+  flamingBonusDmg: 0,
+  megaSplashMult: 1,
+  passiveTrickles: { food: 0, wood: 0, gold: 0, stone: 0 } as Record<ResourceType, number>,
+};
+
 export function allActiveEffects(features: DynamicFeature[]): FeatureEffect[] {
+  if (features.length === 0) return EMPTY_EFFECTS;
   const out: FeatureEffect[] = [];
   for (const f of features) {
     for (const e of f.effects) out.push(e);
@@ -753,6 +792,7 @@ export function getUnitStatModifiers(
   attackRateMult: number;
   armorFlat: number;
 } {
+  if (features.length === 0) return DEFAULT_UNIT_MODS;
   let hpPct = 0;
   let atkPct = 0;
   let spdPct = 0;
@@ -790,6 +830,7 @@ export function getBuildingModifiers(
   autoRepairPerSec: number;
   weaponOverride: { kind: 'arrow' | 'flaming_bolt' | 'boulder'; damage: number; range: number; rate: number } | null;
 } {
+  if (features.length === 0) return DEFAULT_BUILDING_MODS;
   let hpPct = 0;
   let costPct = 0;
   let autoRepairPerSec = 0;
@@ -835,6 +876,7 @@ export function getGlobalDynamicModifiers(features: DynamicFeature[]): {
   megaSplashMult: number;
   passiveTrickles: Record<ResourceType, number>;
 } {
+  if (features.length === 0) return DEFAULT_GLOBAL_MODS;
   let trainSpeedPct = 0;
   let gatherPct = 0;
   let carryPct = 0;
